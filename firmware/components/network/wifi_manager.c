@@ -180,7 +180,8 @@ static void network_task(void *unused)
                 connecting = false;
                 retry_at = 0;
                 backoff = 1;
-                printf("\n4GWIFI LAN https://%s.local/ IP=" IPSTR "\n", hostname, IP2STR(&ip.ip));
+                printf("\n4GWIFI LAN http://" IPSTR "/ HTTPS=https://%s.local/\n", IP2STR(&ip.ip),
+                       hostname);
                 if (trial_until) {
                     if (save_wifi()) {
                         saved = candidate;
@@ -249,6 +250,13 @@ bool wifi_is_ap(uint32_t local)
 {
     esp_netif_ip_info_t ip = {0};
     return !local || !hotspot || esp_netif_get_ip_info(hotspot, &ip) != ESP_OK || local == ip.ip.addr;
+}
+bool wifi_is_lan_peer(uint32_t local, uint32_t peer)
+{
+    esp_netif_ip_info_t ip = {0};
+    return local && peer && station && esp_netif_is_netif_up(station) &&
+           esp_netif_get_ip_info(station, &ip) == ESP_OK && local == ip.ip.addr && ip.netmask.addr &&
+           (peer & ip.netmask.addr) == (local & ip.netmask.addr);
 }
 cJSON *wifi_status(void)
 {

@@ -5,6 +5,9 @@
 #include "esp_heap_caps.h"
 #include "esp_https_server.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "mailbox.h"
 #include "modem_probe.h"
@@ -19,6 +22,9 @@ static char asset[161], candidate[161], test_id[33], test_session[33];
 static int64_t test_exp;
 static char ap_nonce[33], request_id[21];
 static const char *base = "/api/v1";
+static httpd_handle_t http_server;
+static SemaphoreHandle_t web_lock;
+bool web_is_http(httpd_req_t *r) { return r->handle == http_server; }
 void gw_web_auth_init(void)
 {
     auth_init();
@@ -84,25 +90,51 @@ void web_status_diagnostics(cJSON *s)
     setstr(s, "rx_slot_description", diagnostic_label(strval(s, "rx_slot_error")));
     setstr(s, "cloud_error_description", diagnostic_label(strval(s, "cloud_last_error")));
 }
-static bool ap_request(httpd_req_t *r)
+static uint32_t socket_ipv4(const struct sockaddr_storage *s)
 {
-    struct sockaddr_storage s = {0};
-    socklen_t len = sizeof(s);
-    if (getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&s, &len))
-        return true;
-    if (s.ss_family == AF_INET)
-        return wifi_is_ap(((struct sockaddr_in *)&s)->sin_addr.s_addr);
+    if (s->ss_family == AF_INET)
+        return ((const struct sockaddr_in *)s)->sin_addr.s_addr;
 #if CONFIG_LWIP_IPV6
-    if (s.ss_family == AF_INET6) {
-        struct sockaddr_in6 *a = (void *)&s;
+    if (s->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)s;
         if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
             uint32_t ip;
             memcpy(&ip, a->sin6_addr.s6_addr + 12, 4);
-            return wifi_is_ap(ip);
+            return ip;
         }
     }
 #endif
-    return true;
+    return 0;
+}
+static uint32_t local_ipv4(httpd_req_t *r)
+{
+    struct sockaddr_storage addr = {0};
+    socklen_t len = sizeof(addr);
+    return getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&addr, &len) ? 0 : socket_ipv4(&addr);
+}
+static bool lan_http_request(httpd_req_t *r, uint32_t local)
+{
+    struct sockaddr_storage addr = {0};
+    socklen_t len = sizeof(addr);
+    if (getpeername(httpd_req_to_sockfd(r), (struct sockaddr *)&addr, &len) ||
+        !wifi_is_lan_peer(local, socket_ipv4(&addr)))
+        return false;
+
+    // Require the device IP in Host so a DNS name cannot be rebound to this interface.
+    char ip[INET_ADDRSTRLEN], host[INET_ADDRSTRLEN + 3], with_port[sizeof(host)];
+    if (!inet_ntop(AF_INET, &local, ip, sizeof(ip)) ||
+        httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK)
+        return false;
+    snprintf(with_port, sizeof(with_port), "%s:80", ip);
+    if (strcmp(host, ip) && strcmp(host, with_port))
+        return false;
+    if (r->method == HTTP_GET)
+        return true;
+
+    char origin[24], expected[24];
+    snprintf(expected, sizeof(expected), "http://%s", ip);
+    return httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) == ESP_OK &&
+           !strcmp(origin, expected);
 }
 static esp_err_t full(httpd_req_t *r)
 {
@@ -589,12 +621,12 @@ static esp_err_t verify_assets(httpd_req_t *r)
     free(page);
     return e;
 }
-static esp_err_t dispatch(httpd_req_t *r)
+static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http)
 {
     strcpy(request_id, "req_");
     random_hex(request_id + 4, 8);
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(r, "Referrer-Policy", "same-origin");
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
     char path[140];
@@ -603,7 +635,6 @@ static esp_err_t dispatch(httpd_req_t *r)
         return json_response(r, 404, NULL);
     memcpy(path, r->uri, n);
     path[n] = 0;
-    bool ap = ap_request(r);
     bool form = !strcmp(path, "/basic/action") && r->method == HTTP_POST;
     if (r->method == HTTP_GET) {
         if (!ap && !strcmp(path, "/assets/check"))
@@ -651,6 +682,8 @@ static esp_err_t dispatch(httpd_req_t *r)
     if (form) {
         const char *op = strval(in, "method");
         method = !strcmp(op, "DELETE") ? HTTP_DELETE : !strcmp(op, "PATCH") ? HTTP_PATCH : HTTP_POST;
+    }
+    if (form && !http) {
         char origin[160], host[120], expected[150];
         if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK ||
             httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) {
@@ -719,10 +752,60 @@ static esp_err_t dispatch(httpd_req_t *r)
     cJSON_Delete(in);
     return json_response(r, code, out);
 }
-esp_err_t gw_web_start(const char *cert, const char *key)
+static esp_err_t handle_request(httpd_req_t *r)
+{
+    uint32_t local = local_ipv4(r);
+    bool http = web_is_http(r);
+    if (http && !lan_http_request(r, local)) {
+        httpd_resp_set_status(r, "403 Forbidden");
+        return httpd_resp_sendstr(r, "Forbidden");
+    }
+
+    // The two listener tasks share the session store, web settings and response buffers.
+    if (xSemaphoreTake(web_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        httpd_resp_set_status(r, "503 Service Unavailable");
+        return httpd_resp_sendstr(r, "Busy");
+    }
+    esp_err_t err = dispatch(r, !http && wifi_is_ap(local), http);
+    xSemaphoreGive(web_lock);
+    return err;
+}
+static esp_err_t register_routes(httpd_handle_t server)
+{
+    const int methods[] = {HTTP_GET, HTTP_POST, HTTP_PATCH, HTTP_DELETE};
+    for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++) {
+        httpd_uri_t h = {.uri = "/*", .method = methods[i], .handler = handle_request};
+        esp_err_t err = httpd_register_uri_handler(server, &h);
+        if (err != ESP_OK)
+            return err;
+    }
+    return ESP_OK;
+}
+esp_err_t gw_web_start_http(void)
+{
+    web_lock = xSemaphoreCreateMutex();
+    if (!web_lock)
+        return ESP_ERR_NO_MEM;
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.ctrl_port = 32769;
+    cfg.stack_size = 10240;
+    cfg.max_open_sockets = 2;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.lru_purge_enable = true;
+    esp_err_t err = httpd_start(&http_server, &cfg);
+    if (err == ESP_OK && (err = register_routes(http_server)) != ESP_OK) {
+        httpd_stop(http_server);
+        http_server = NULL;
+    }
+    return err;
+}
+esp_err_t gw_web_start_https(const char *cert, const char *key)
 {
     if (!cert || !key || !*cert || !*key)
         return ESP_ERR_INVALID_ARG;
+    if (!web_lock)
+        return ESP_ERR_NO_MEM;
     httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
     cfg.httpd.stack_size = 10240;
     cfg.httpd.max_open_sockets = 2;
@@ -734,15 +817,7 @@ esp_err_t gw_web_start(const char *cert, const char *key)
     cfg.prvtkey_len = strlen(key) + 1;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_ssl_start(&server, &cfg);
-    if (err != ESP_OK)
-        return err;
-    const int methods[] = {HTTP_GET, HTTP_POST, HTTP_PATCH, HTTP_DELETE};
-    for (size_t i = 0; i < 4; i++) {
-        httpd_uri_t h = {.uri = "/*", .method = methods[i], .handler = dispatch};
-        if ((err = httpd_register_uri_handler(server, &h)) != ESP_OK) {
-            httpd_ssl_stop(server);
-            break;
-        }
-    }
+    if (err == ESP_OK && (err = register_routes(server)) != ESP_OK)
+        httpd_ssl_stop(server);
     return err;
 }

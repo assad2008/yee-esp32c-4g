@@ -504,7 +504,10 @@
             ))
           )
             break;
-          app.draft.key ||= crypto.randomUUID();
+          app.draft.key ||= Array.from(
+            crypto.getRandomValues(new Uint8Array(16)),
+            (byte) => byte.toString(16).padStart(2, "0"),
+          ).join("");
           const r = await api("outbox", "POST", d, {
             "Idempotency-Key": app.draft.key,
           });

@@ -123,6 +123,9 @@ void app_main(void)
         ESP_LOGE("gateway", "Modem unavailable");
     if (usb_ready)
         xTaskCreate(console_task, "gw_usb", 5120, NULL, 4, NULL);
+    esp_err_t http = gw_web_start_http();
+    if (http != ESP_OK)
+        ESP_LOGE("gateway", "Cannot start LAN HTTP: %s", esp_err_to_name(http));
     char *raw = gw_config_read_alloc("tls_pair", 3950);
     cJSON *tls = raw ? cJSON_Parse(raw) : NULL;
     free(raw);
@@ -130,7 +133,10 @@ void app_main(void)
     cert = tls ? strdup(strval(tls, "cert")) : gw_config_read_alloc("tls_cert", 8192);
     key = tls ? strdup(strval(tls, "key")) : gw_config_read_alloc("tls_key", 8192);
     cJSON_Delete(tls);
-    if (gw_web_start(cert, key) != ESP_OK)
-        ESP_LOGW("gateway", "Install the device TLS identity over USB");
+    if (cert && *cert && key && *key) {
+        esp_err_t https = gw_web_start_https(cert, key);
+        if (https != ESP_OK)
+            ESP_LOGW("gateway", "Cannot start HTTPS: %s", esp_err_to_name(https));
+    }
     cloud_start();
 }

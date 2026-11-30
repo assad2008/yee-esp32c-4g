@@ -1,5 +1,6 @@
 #include "auth.h"
 #include "config_store.h"
+#include "gateway_web.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pkcs5.h"
 #include "nvs.h"
@@ -10,6 +11,7 @@
 typedef struct {
     char id[65], csrf[33];
     int64_t until;
+    bool http;
 } session_t;
 static session_t sessions[SESSIONS];
 static char claim[25], verifier[99], owner[41];
@@ -96,6 +98,10 @@ bool auth_change(const char *old, const char *s)
 {
     return check(old) && save_password(s);
 }
+static const char *session_cookie_name(bool http)
+{
+    return http ? "gw_lan_session" : "gw_session";
+}
 static session_t *current(httpd_req_t *r)
 {
     size_t length = httpd_req_get_hdr_value_len(r, "Cookie");
@@ -104,16 +110,20 @@ static session_t *current(httpd_req_t *r)
     char *cookies = malloc(length + 1);
     if (!cookies)
         return NULL;
+    bool http = web_is_http(r);
+    const char *name = session_cookie_name(http);
+    size_t name_len = strlen(name);
     session_t *found = NULL;
     if (httpd_req_get_hdr_value_str(r, "Cookie", cookies, length + 1) == ESP_OK) {
         char *save = NULL;
         for (char *p = strtok_r(cookies, ";", &save); p && !found; p = strtok_r(NULL, ";", &save)) {
             while (*p == ' ')
                 p++;
-            if (strncmp(p, "gw_session=", 11))
+            if (strncmp(p, name, name_len) || p[name_len] != '=')
                 continue;
             for (int i = 0; i < SESSIONS; i++)
-                if (sessions[i].until > monotime() && fixed_equal(p + 11, sessions[i].id)) {
+                if (sessions[i].http == http && sessions[i].until > monotime() &&
+                    fixed_equal(p + name_len + 1, sessions[i].id)) {
                     found = &sessions[i];
                     break;
                 }
@@ -121,6 +131,14 @@ static session_t *current(httpd_req_t *r)
     }
     free(cookies);
     return found;
+}
+static void session_cookie(httpd_req_t *r, const char *value, unsigned max_age)
+{
+    bool http = web_is_http(r);
+    static char cookie[160];
+    snprintf(cookie, sizeof(cookie), "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%u%s",
+             session_cookie_name(http), value, max_age, http ? "" : "; Secure");
+    httpd_resp_set_hdr(r, "Set-Cookie", cookie);
 }
 bool auth_login(httpd_req_t *r, const char *pw)
 {
@@ -134,10 +152,8 @@ bool auth_login(httpd_req_t *r, const char *pw)
     random_hex(s->id, 32);
     random_hex(s->csrf, 16);
     s->until = monotime() + 3600;
-    static char cookie[160];
-    snprintf(cookie, sizeof(cookie),
-             "gw_session=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=3600", s->id);
-    httpd_resp_set_hdr(r, "Set-Cookie", cookie);
+    s->http = web_is_http(r);
+    session_cookie(r, s->id, 3600);
     return true;
 }
 void auth_logout(httpd_req_t *r)
@@ -145,8 +161,7 @@ void auth_logout(httpd_req_t *r)
     session_t *s = current(r);
     if (s)
         memset(s, 0, sizeof(*s));
-    httpd_resp_set_hdr(r, "Set-Cookie",
-                       "gw_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
+    session_cookie(r, "", 0);
 }
 const char *auth_session(httpd_req_t *r)
 {

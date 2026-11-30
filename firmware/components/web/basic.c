@@ -137,11 +137,13 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
         chunk(r, "已保存。请将手机切回同一 Wi-Fi，再打开管理地址。");
     else
         chunk(r, "选择设备要连接的 2.4 GHz 网络，也可以手动输入隐藏网络的名称。");
-    chunk(r, "</p><p>管理地址 <strong>https://");
-    escaped(r, strval(s, "hostname"));
-    chunk(r, ".local/</strong><br>局域网 IP · ");
-    escaped(r, strval(s, "ip"));
     chunk(r, "</p>");
+    if (flag(s, "wifi_has_ip")) {
+        const char *ip = strval(s, "ip");
+        chunk(r, "<p>局域网管理地址 <strong>http://");
+        escaped(r, ip);
+        chunk(r, "/</strong></p>");
+    }
     form(r, ap ? "/setup/wifi" : "/settings/wifi/test", "POST", csrf);
     chunk(r, "<label>Wi-Fi 名称<input name=ssid maxlength=32 list=nets required "
              "autocomplete=off></label><datalist id=nets>");
