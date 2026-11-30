@@ -62,6 +62,29 @@ def print_wifi_log(line):
         print(clean, flush=True)
 
 
+def wifi_result(state):
+    fields = state.split()
+    if len(fields) < 2:
+        return None
+    result, address = fields[:2]
+    if result == "connected" and address != "0.0.0.0":
+        return f"已连接并保存。管理地址 http://{address}/home"
+    if result == "setup_stop_failed" or result == "radio_failed":
+        raise RuntimeError("无线接口切换失败，请重新执行配网。")
+    if result == "save_failed":
+        raise RuntimeError("已取得地址，但板卡保存 Wi-Fi 配置失败。")
+    if result == "rolled_back":
+        stage, reason = fields[2:4] if len(fields) >= 4 else ("", "")
+        detail = {"2": "认证阶段超时或被路由器断开", "4": "关联阶段超时或被路由器断开",
+                  "201": "没有找到目标 Wi-Fi"}.get(reason, "未能连上目标 Wi-Fi")
+        if stage == "dhcp":
+            detail = "已关联路由器，但 DHCP 未返回 IPv4 地址"
+        elif reason and reason != "0":
+            detail += f"（reason={reason}）"
+        raise RuntimeError(detail + "。原 Wi-Fi 设置已保留。")
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="COM8")
@@ -96,10 +119,9 @@ def main():
             for _ in range(34):
                 time.sleep(2)
                 state = exchange(port, "wifi-status", "GW TRIAL ", on_line=on_line)
-                if state.startswith("setup_stop_failed "):
-                    raise RuntimeError("设备未能关闭配网热点，USB 试连未开始。")
-                if state.startswith(("connected ", "rolled_back ", "save_failed ")):
-                    print(state)
+                result = wifi_result(state)
+                if result:
+                    print(result)
                     return
             raise RuntimeError("尚未得到试连结果，运行 setup 或查看 USB 日志")
         elif args.action == "cloud":
@@ -126,4 +148,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (RuntimeError, OSError) as error:
+        raise SystemExit(str(error))

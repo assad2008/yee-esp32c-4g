@@ -42,7 +42,8 @@ static void console_line(char *line)
         printf("\nGW WIFI %s\n", ok ? "STARTED" : "INVALID");
     } else if (!strcmp(line, "wifi-status")) {
         cJSON *s = wifi_status();
-        printf("\nGW TRIAL %s %s\n", strval(s, "trial"), strval(s, "ip"));
+        printf("\nGW TRIAL %s %s %s %d\n", strval(s, "trial"), strval(s, "ip"),
+               strval(s, "trial_stage"), numval(s, "trial_reason"));
         cJSON_Delete(s);
     } else if (!strcmp(line, "setup")) {
         if (!wifi_open_setup())

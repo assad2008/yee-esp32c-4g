@@ -129,8 +129,23 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
     chunk(r, "<article><h1>");
     chunk(r, ap ? "设备配网" : "更换 Wi-Fi");
     chunk(r, "</h1><p>");
-    if (!strcmp(trial, "rolled_back"))
-        chunk(r, "试连超时，已回退。请核对 Wi-Fi 名称和密码。");
+    if (!strcmp(trial, "rolled_back")) {
+        int reason = numval(s, "trial_reason");
+        if (!strcmp(strval(s, "trial_stage"), "dhcp"))
+            chunk(r, "已关联路由器，但未取得 IPv4 地址。请检查路由器 DHCP。");
+        else if (reason == 2 || reason == 4)
+            chunk(r, reason == 2 ? "认证阶段超时或被路由器断开（reason=2）。"
+                                 : "关联阶段超时或被路由器断开（reason=4）。");
+        else {
+            char detail[96];
+            snprintf(detail, sizeof(detail), "未能连接目标 Wi-Fi（reason=%d）。", reason);
+            chunk(r, detail);
+        }
+        chunk(r, " 原 Wi-Fi 设置已保留，可以重新试连。");
+    } else if (!strcmp(trial, "save_failed"))
+        chunk(r, "已取得地址，但保存配置失败，原 Wi-Fi 设置已保留。");
+    else if (!strcmp(trial, "radio_failed"))
+        chunk(r, "无线接口未能切换到试连模式，请重试。");
     else if (!strcmp(trial, "testing") || !strcmp(trial, "starting"))
         chunk(r, "正在试连，最长 60 秒。请稍后刷新本页查看结果。");
     else if (!strcmp(trial, "connected"))

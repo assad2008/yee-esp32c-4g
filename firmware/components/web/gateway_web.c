@@ -786,7 +786,8 @@ static esp_err_t handle_request(httpd_req_t *r)
 {
     uint32_t local = local_ipv4(r);
     bool http = web_is_http(r);
-    if (http && !wifi_is_station_address(local)) {
+    bool ap = wifi_is_ap(local);
+    if (!ap && !wifi_is_station_address(local)) {
         httpd_resp_set_status(r, "403 Forbidden");
         return httpd_resp_sendstr(r, "Forbidden");
     }
@@ -815,7 +816,7 @@ static esp_err_t handle_request(httpd_req_t *r)
         httpd_resp_set_status(r, "503 Service Unavailable");
         return httpd_resp_sendstr(r, "Busy");
     }
-    esp_err_t err = dispatch(r, !http && wifi_is_ap(local), http, body);
+    esp_err_t err = dispatch(r, ap, http, body);
     xSemaphoreGive(web_lock);
     free(body);
     return err;
