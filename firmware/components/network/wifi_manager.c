@@ -26,9 +26,10 @@ static int64_t ap_until, trial_until, retry_at, disconnect_until, ipv4_until;
 static const int ipv4_wait_seconds = 30;
 static unsigned backoff = 1;
 static char hostname[32], last_result[32] = "idle";
+static char ap_password[17];
 static bool ap_on, online, connecting;
 static const char *TAG = "gateway_wifi";
-enum { OPEN = 1, TRIAL, UP, DOWN, LOST_IP, ASSOCIATED };
+enum { OPEN = 1, TRIAL, USB_TRIAL, UP, DOWN, LOST_IP, ASSOCIATED };
 static bool connected_to(const char *name)
 {
     wifi_ap_record_t ap;
@@ -77,25 +78,55 @@ static void switch_wifi(const credentials_t *c, int64_t now)
     }
     connect_wifi(c, now);
 }
-static void open_ap(void)
+static bool close_ap(void)
 {
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot stop setup AP: %s", esp_err_to_name(err));
+        return false;
+    }
+    ap_until = 0;
+    ap_on = false;
+    return true;
+}
+static void report_ap(int64_t now)
+{
+    uint8_t channel = 0;
+    wifi_second_chan_t secondary;
+    esp_wifi_get_channel(&channel, &secondary);
+    ap_until = now + 600;
+    printf("\n4GWIFI SETUP  SSID=%s  PASS=%s  URL=https://192.168.4.1/setup  (10 min, channel %u)\n",
+           hostname, ap_password, (unsigned)channel);
+}
+static void open_ap(int64_t now)
+{
+    if (ap_until && !ap_on)
+        return;
+    if (ap_on && esp_netif_is_netif_up(hotspot)) {
+        report_ap(now);
+        return;
+    }
+
     wifi_config_t w = {0};
-    strcpy((char *)w.ap.ssid, hostname);
-    random_hex((char *)w.ap.password, 8);
+    w.ap.ssid_len = strlen(hostname);
+    memcpy(w.ap.ssid, hostname, w.ap.ssid_len);
+    random_hex(ap_password, 8);
+    memcpy(w.ap.password, ap_password, sizeof(ap_password));
     w.ap.authmode = WIFI_AUTH_WPA2_PSK;
     w.ap.max_connection = 2;
     w.ap.channel = 1;
-    if (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &w) == ESP_OK) {
-        ap_on = true;
-        ap_until = monotime() + 600;
-        printf("\n4GWIFI SETUP  SSID=%s  PASS=%s  URL=https://192.168.4.1/setup  (10 min)\n", hostname,
-               w.ap.password);
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_AP, &w);
+        if (err != ESP_OK)
+            close_ap();
     }
-}
-static void close_ap(void)
-{
-    if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK)
-        ap_on = false;
+    if (err != ESP_OK) {
+        printf("\nGW SETUP ERROR %s\n", esp_err_to_name(err));
+        return;
+    }
+    ap_on = false;
+    ap_until = now + 5;
 }
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -136,16 +167,32 @@ static void network_task(void *unused)
     if (*saved.ssid)
         connect_wifi(&saved, monotime());
     else
-        open_ap();
+        open_ap(monotime());
     xSemaphoreGive(mutex);
     for (;;) {
         int e = 0;
         xQueueReceive(commands, &e, pdMS_TO_TICKS(500));
         xSemaphoreTake(mutex, portMAX_DELAY);
         int64_t now = monotime();
-        if (e == OPEN)
-            open_ap();
-        if (e == TRIAL) {
+        if (e == OPEN) {
+            if (trial_until) {
+                printf("\nGW SETUP ERROR WIFI_TRIAL_IN_PROGRESS\n");
+            } else {
+                open_ap(now);
+                if (ap_until && !online) {
+                    esp_wifi_disconnect();
+                    connecting = false;
+                    retry_at = 0;
+                    disconnect_until = 0;
+                    ipv4_until = 0;
+                }
+            }
+        }
+        if (e == USB_TRIAL && ap_until && !close_ap()) {
+            strcpy(last_result, "setup_stop_failed");
+            e = 0;
+        }
+        if (e == TRIAL || e == USB_TRIAL) {
             trial_until = now + 60;
             online = false;
             retry_at = 0;
@@ -155,6 +202,7 @@ static void network_task(void *unused)
             switch_wifi(&candidate, now);
         }
         const credentials_t *target = trial_until ? &candidate : &saved;
+        bool wait_for_setup = ap_until && !trial_until && !online;
         if (e == DOWN) {
             online = false;
             connecting = false;
@@ -162,21 +210,21 @@ static void network_task(void *unused)
             if (disconnect_until) {
                 disconnect_until = 0;
                 connect_wifi(target, now);
-            } else if (!retry_at && *target->ssid) {
+            } else if (!wait_for_setup && !retry_at && *target->ssid) {
                 schedule_retry(now);
             }
         }
         if (e == ASSOCIATED && !disconnect_until && connected_to(target->ssid)) {
             connecting = false;
             retry_at = 0;
-            if (!trial_until && !online)
+            if (!trial_until && !online && !wait_for_setup)
                 ipv4_until = now + ipv4_wait_seconds;
         }
         if (e == LOST_IP) {
             esp_netif_ip_info_t ip = {0};
             if (esp_netif_get_ip_info(station, &ip) == ESP_OK && !ip.ip.addr) {
                 online = false;
-                if (!trial_until && !disconnect_until && connected_to(target->ssid))
+                if (!ap_until && !trial_until && !disconnect_until && connected_to(target->ssid))
                     ipv4_until = now + ipv4_wait_seconds;
             }
         }
@@ -217,6 +265,8 @@ static void network_task(void *unused)
             retry_at = 0;
             backoff = 1;
             switch_wifi(&saved, now);
+            if (!*saved.ssid && !ap_until)
+                open_ap(now);
         } else if (disconnect_until && now >= disconnect_until) {
             // Canceling a connection before association may not produce a disconnect event.
             disconnect_until = 0;
@@ -226,13 +276,24 @@ static void network_task(void *unused)
             ipv4_until = 0;
             ESP_LOGW(TAG, "No station IPv4 address after %d seconds, reconnecting", ipv4_wait_seconds);
             switch_wifi(&saved, now);
-        } else if (retry_at && now >= retry_at && !online && !connecting && !disconnect_until) {
+        } else if (!wait_for_setup && retry_at && now >= retry_at && !online && !connecting && !disconnect_until) {
             retry_at = 0;
             if (!connected_to(target->ssid))
                 connect_wifi(target, now);
         }
-        if (ap_on && now >= ap_until)
-            close_ap();
+        if (ap_until && !ap_on && esp_netif_is_netif_up(hotspot)) {
+            ap_on = true;
+            report_ap(now);
+        } else if (ap_until && now >= ap_until) {
+            if (!ap_on)
+                printf("\nGW SETUP ERROR AP_START_TIMEOUT\n");
+            if (close_ap()) {
+                if (!online && !trial_until && !connecting && !disconnect_until && *saved.ssid)
+                    schedule_retry(now);
+            } else {
+                ap_until = now + 5;
+            }
+        }
         gw_status_set(GW_WIFI_HAS_IP, online);
         xSemaphoreGive(mutex);
     }
@@ -242,7 +303,7 @@ bool wifi_open_setup(void)
     int e = OPEN;
     return commands && xQueueSend(commands, &e, 0) == pdPASS;
 }
-bool wifi_trial(const char *ssid, const char *pass)
+static bool queue_trial(const char *ssid, const char *pass, int command)
 {
     size_t n = strlen(ssid), k = strlen(pass);
     if (!n || n > 32 || k > 63 || (k && k < 8))
@@ -252,13 +313,20 @@ bool wifi_trial(const char *ssid, const char *pass)
     if (ok) {
         strcpy(candidate.ssid, ssid);
         strcpy(candidate.pass, pass);
-        int e = TRIAL;
-        ok = xQueueSend(commands, &e, 0) == pdPASS;
+        ok = xQueueSend(commands, &command, 0) == pdPASS;
         if (ok)
             strcpy(last_result, "starting");
     }
     xSemaphoreGive(mutex);
     return ok;
+}
+bool wifi_trial(const char *ssid, const char *pass)
+{
+    return queue_trial(ssid, pass, TRIAL);
+}
+bool wifi_trial_usb(const char *ssid, const char *pass)
+{
+    return queue_trial(ssid, pass, USB_TRIAL);
 }
 bool wifi_is_ap(uint32_t local)
 {

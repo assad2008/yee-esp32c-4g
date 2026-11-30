@@ -40,7 +40,7 @@ certutil -user -addstore Root .\gateway-01-ca.cer
 
 ## 3. 手机热点配网
 
-1. 在电脑上运行 `python tools/provision.py --port COM8 setup`。串口输出本次的 `SSID`、随机 `PASS` 和配网网址。
+1. 在电脑上运行 `python tools/provision.py --port COM8 setup`。热点接口就绪后，串口输出本次的 `SSID`、随机 `PASS`、信道和配网网址。板卡尚未联网时，等待试连输入期间暂停后台重连，热点保持在配置信道。若接口未就绪，工具会显示启动错误。
 2. 手机上打开 Wi-Fi 设置，连接刚显示的 `4gwifi-xxxx`，输入本次随机口令。如果系统提示该热点没有互联网，选择保持连接。
 3. 在已信任设备 CA 的浏览器手动打开 **https://192.168.4.1/setup**。点击“扫描附近网络”，待扫描完成后刷新结果，再从名称输入框选择目标，也可以直接输入隐藏网络的 SSID。按路由器实际大小写填写。
 4. 输入路由器 Wi-Fi 密码，点击“试连并保存”。开放网络可留空，受保护网络的口令为 8～63 字节。设备取得候选网络的 DHCP 地址后保存，成功后约 8 秒关闭热点。如果超时，设备在 60 秒后回退原网络。首次配网失败时可在热点剩余开放时间内重试。
@@ -54,7 +54,7 @@ certutil -user -addstore Root .\gateway-01-ca.cer
 python tools/provision.py --port COM8 wifi
 ```
 
-按提示输入 Wi-Fi 名称和密码。密码输入时不回显，工具通过 USB 提交，等待设备给出 `connected` 和局域网 IP，或 `rolled_back`。这种方式和手机热点共用试连、超时与保存逻辑。
+按提示输入 Wi-Fi 名称和密码。密码输入时不回显，工具通过 USB 提交，等待设备给出 `connected` 和局域网 IP，或 `rolled_back`。USB 试连开始前会关闭板卡配网热点。首次配网失败且尚未保存过 Wi-Fi 时，板卡会重新开放配网热点。
 
 将管理电脑或手机连接到设备所在网段，然后打开 `http://设备IP/`，例如 `http://192.168.10.58/`。使用 `admin` 和当前管理员密码登录。HTTP 会明文传输登录凭据和页面数据，请在受信任的局域网内使用。
 

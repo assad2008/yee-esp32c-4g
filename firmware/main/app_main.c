@@ -37,7 +37,7 @@ static void console_line(char *line)
         cJSON_Delete(s);
     } else if (!strncmp(line, "wifi ", 5)) {
         cJSON *o = cJSON_Parse(line + 5);
-        bool ok = o && wifi_trial(strval(o, "ssid"), strval(o, "password"));
+        bool ok = o && wifi_trial_usb(strval(o, "ssid"), strval(o, "password"));
         cJSON_Delete(o);
         printf("\nGW WIFI %s\n", ok ? "STARTED" : "INVALID");
     } else if (!strcmp(line, "wifi-status")) {
@@ -45,7 +45,8 @@ static void console_line(char *line)
         printf("\nGW TRIAL %s %s\n", strval(s, "trial"), strval(s, "ip"));
         cJSON_Delete(s);
     } else if (!strcmp(line, "setup")) {
-        wifi_open_setup();
+        if (!wifi_open_setup())
+            printf("\nGW SETUP ERROR BUSY\n");
     } else if (!strcmp(line, "recover-admin CONFIRM")) {
         if (gw_web_reset_usb()) {
             printf("\nGW RECOVERY OK\n");

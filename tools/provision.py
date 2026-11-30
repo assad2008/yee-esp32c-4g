@@ -96,6 +96,8 @@ def main():
             for _ in range(34):
                 time.sleep(2)
                 state = exchange(port, "wifi-status", "GW TRIAL ", on_line=on_line)
+                if state.startswith("setup_stop_failed "):
+                    raise RuntimeError("设备未能关闭配网热点，USB 试连未开始。")
                 if state.startswith(("connected ", "rolled_back ", "save_failed ")):
                     print(state)
                     return
@@ -115,8 +117,12 @@ def main():
             until = time.monotonic() + 12
             while time.monotonic() < until:
                 line = port.readline().decode("utf-8", "replace").strip()
-                if "4GWIFI SETUP " in line:
+                if line.startswith("4GWIFI SETUP "):
                     print(line)
+                    return
+                if line.startswith("GW SETUP ERROR "):
+                    raise RuntimeError("配网热点启动失败：" + line.removeprefix("GW SETUP ERROR "))
+            raise RuntimeError("未收到热点启动结果，请检查串口和板卡日志。")
 
 
 if __name__ == "__main__":
