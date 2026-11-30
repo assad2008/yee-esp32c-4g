@@ -11,7 +11,7 @@
 
 在根目录运行 `node webui/build.mjs --pin`。将 `webui/dist/` 的内容原样发布到 Cloudflare Pages 或 HTTPS 静态主机。分发目录包括 `releases/`、`manifest.json` 和 `_headers`。固件和 Worker 各自使用同次生成的清单。保留已有设备正在使用的旧版本文件，避免 CDN 二次压缩改写 JS/CSS 的解压后字节。
 
-登录设备后打开 `/basic?box=settings`。在“资源地址”填入以斜杠结尾的 HTTPS 基址，点击“校验并保存”。浏览器匿名下载两个文件并核对 SHA-384，成功后重新打开设备首页。首装未配置 CDN 时，首页直接提供本机基础管理。云端历史的资源基址在 Worker 中独立配置。
+登录设备后打开 `/basic?box=settings`。在“资源地址”填入以斜杠结尾的 HTTPS 基址，点击“校验并保存”。浏览器匿名下载两个文件并核对 SHA-384，成功后重新打开设备首页。局域网 HTTP 首页直接加载固件内置的管理界面。HTTPS 首页也可从固件加载，配置 CDN 后则使用已校验的 CDN 资源。串口配网后可在 `/basic` 打开轻量管理页。云端历史的资源基址在 Worker 中独立配置。
 
 ## Worker 和 D1
 

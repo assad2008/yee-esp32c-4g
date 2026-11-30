@@ -289,21 +289,55 @@ cJSON *wifi_status(void)
     xSemaphoreGive(mutex);
     return o;
 }
-cJSON *wifi_networks(void)
+static enum { WIFI_SCAN_IDLE, WIFI_SCAN_RUNNING, WIFI_SCAN_READY } scan_state;
+static int64_t scan_until;
+static char scan_names[16][33];
+static uint16_t scan_count;
+
+static void scan_task(void *unused)
 {
-    cJSON *a = cJSON_CreateArray();
-    wifi_scan_config_t scan = {0};
-    if (esp_wifi_scan_start(&scan, true) != ESP_OK)
-        return a;
-    uint16_t n = 16;
-    wifi_ap_record_t *ap = calloc(n, sizeof(*ap));
-    if (ap && esp_wifi_scan_get_ap_records(&n, ap) == ESP_OK) {
-        for (unsigned i = 0; i < n; i++)
+    const uint16_t limit = sizeof(scan_names) / sizeof(scan_names[0]);
+    wifi_ap_record_t *ap = calloc(limit, sizeof(*ap));
+    uint16_t count = limit;
+    bool ok = ap && esp_wifi_scan_start(NULL, true) == ESP_OK;
+    if (ok) {
+        ok = esp_wifi_scan_get_ap_records(&count, ap) == ESP_OK;
+        if (!ok)
+            esp_wifi_clear_ap_list();
+    }
+
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    scan_count = 0;
+    if (ok) {
+        for (uint16_t i = 0; i < count; i++) {
             if (ap[i].ssid[0])
-                cJSON_AddItemToArray(a, cJSON_CreateString((char *)ap[i].ssid));
-    } else
-        esp_wifi_clear_ap_list();
+                snprintf(scan_names[scan_count++], sizeof(scan_names[0]), "%s", (char *)ap[i].ssid);
+        }
+    }
+    scan_until = monotime() + (ok ? 20 : 3);
+    scan_state = WIFI_SCAN_READY;
+    xSemaphoreGive(mutex);
     free(ap);
+    vTaskDelete(NULL);
+}
+cJSON *wifi_networks(bool *scanning)
+{
+    if (scanning)
+        *scanning = false;
+    cJSON *a = cJSON_CreateArray();
+    if (!a)
+        return NULL;
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    if ((scan_state == WIFI_SCAN_IDLE || (scan_state == WIFI_SCAN_READY && monotime() >= scan_until)) &&
+        !connecting && !trial_until && !disconnect_until && !ipv4_until && strcmp(last_result, "starting")) {
+        if (xTaskCreate(scan_task, "gw_wifi_scan", 3072, NULL, 3, NULL) == pdPASS)
+            scan_state = WIFI_SCAN_RUNNING;
+    }
+    for (uint16_t i = 0; i < scan_count; i++)
+        cJSON_AddItemToArray(a, cJSON_CreateString(scan_names[i]));
+    if (scanning)
+        *scanning = scan_state == WIFI_SCAN_RUNNING;
+    xSemaphoreGive(mutex);
     return a;
 }
 esp_err_t gw_wifi_start(void)

@@ -136,10 +136,31 @@ static bool lan_http_request(httpd_req_t *r, uint32_t local)
     return httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) == ESP_OK &&
            !strcmp(origin, expected);
 }
+extern const char gw_desktop_css[];
+extern const char gw_desktop_js[];
+
+static esp_err_t desktop_asset(httpd_req_t *r, const char *mime, const char *content)
+{
+    httpd_resp_set_type(r, mime);
+    return httpd_resp_sendstr(r, content);
+}
+static esp_err_t desktop_page(httpd_req_t *r)
+{
+    httpd_resp_set_hdr(r, "Content-Security-Policy",
+                       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                       "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(
+        r, "<!doctype html><html lang=zh-CN><head><meta charset=utf-8><meta name=viewport "
+           "content='width=device-width,initial-scale=1'><title>短信网关</title>"
+           "<link rel=stylesheet href='/ui/app.css'><script defer src='/ui/app.js'></script></head>"
+           "<body><div id=app><main class=main><h1>短信网关</h1>"
+           "<p><a href='/basic'>打开本机基础管理</a></p></main></div></body></html>");
+}
 static esp_err_t full(httpd_req_t *r)
 {
-    if (!web_asset_url(asset))
-        return basic_page(r, false, NULL);
+    if (web_is_http(r) || !web_asset_url(asset))
+        return desktop_page(r);
     char origin[162];
     snprintf(origin, sizeof(origin), "%s", asset);
     char *slash = strchr(origin + 8, '/');
@@ -317,8 +338,13 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
             return 200;
         }
         if (get && !strcmp(p, "/setup/networks")) {
-            *out = wifi_networks();
-            return 200;
+            bool scanning;
+            *out = wifi_networks(&scanning);
+            if (!*out)
+                return 503;
+            if (scanning)
+                httpd_resp_set_hdr(r, "Retry-After", "2");
+            return scanning ? 202 : 200;
         }
         if (post && !strcmp(p, "/setup/wifi") && fixed_equal(ap_nonce, token))
             return wifi_trial(strval(in, "ssid"), strval(in, "password")) ? 202 : 422;
@@ -619,7 +645,7 @@ static esp_err_t verify_assets(httpd_req_t *r)
     free(page);
     return e;
 }
-static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http)
+static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
 {
     strcpy(request_id, "req_");
     random_hex(request_id + 4, 8);
@@ -635,6 +661,10 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http)
     path[n] = 0;
     bool form = !strcmp(path, "/basic/action") && r->method == HTTP_POST;
     if (r->method == HTTP_GET) {
+        if (!ap && !strcmp(path, "/ui/app.css"))
+            return desktop_asset(r, "text/css; charset=utf-8", gw_desktop_css);
+        if (!ap && !strcmp(path, "/ui/app.js"))
+            return desktop_asset(r, "text/javascript; charset=utf-8", gw_desktop_js);
         if (!ap && !strcmp(path, "/assets/check"))
             return verify_assets(r);
         if (!strcmp(path, "/"))
@@ -653,22 +683,10 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http)
         if (form ? strncmp(type, "application/x-www-form-urlencoded", 33)
                  : strncmp(type, "application/json", 16))
             return json_response(r, 415, NULL);
-        char *body = malloc(r->content_len + 1);
         if (!body)
             return json_response(r, 503, NULL);
-        size_t off = 0;
-        while (off < r->content_len) {
-            int got = httpd_req_recv(r, body + off, r->content_len - off);
-            if (got <= 0) {
-                free(body);
-                return ESP_FAIL;
-            }
-            off += got;
-        }
-        body[off] = 0;
-        if (!memchr(body, 0, off) && !strstr(body, "\\u0000"))
+        if (!memchr(body, 0, r->content_len) && !strstr(body, "\\u0000"))
             in = form ? basic_decode(body) : cJSON_ParseWithOpts(body, NULL, true);
-        free(body);
         if (!cJSON_IsObject(in)) {
             cJSON_Delete(in);
             return json_response(r, 400, NULL);
@@ -710,7 +728,8 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http)
         if (code >= 400) audit_failure(r, p, code, strval(out, "code"));
         if (code < 300) {
             if (!strcmp(p, "/sms/preview")) {
-                esp_err_t e = basic_confirm(r, in, out);
+                const char *csrf = auth_session(r);
+                esp_err_t e = basic_confirm(r, in, out, csrf);
                 cJSON_Delete(in);
                 cJSON_Delete(out);
                 return e;
@@ -759,13 +778,33 @@ static esp_err_t handle_request(httpd_req_t *r)
         return httpd_resp_sendstr(r, "Forbidden");
     }
 
-    // The two listener tasks share the session store, web settings and response buffers.
+    char *body = NULL;
+    if (r->content_len && r->content_len <= 4096) {
+        body = malloc(r->content_len + 1);
+        if (body) {
+            size_t offset = 0;
+            int64_t deadline = monotime() + 6;
+            while (offset < r->content_len) {
+                int got = httpd_req_recv(r, body + offset, r->content_len - offset);
+                if (got <= 0 || monotime() >= deadline) {
+                    free(body);
+                    return ESP_FAIL;
+                }
+                offset += got;
+            }
+            body[offset] = 0;
+        }
+    }
+
+    // Both listeners share the session store, settings and response buffers.
     if (xSemaphoreTake(web_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        free(body);
         httpd_resp_set_status(r, "503 Service Unavailable");
         return httpd_resp_sendstr(r, "Busy");
     }
-    esp_err_t err = dispatch(r, !http && wifi_is_ap(local), http);
+    esp_err_t err = dispatch(r, !http && wifi_is_ap(local), http, body);
     xSemaphoreGive(web_lock);
+    free(body);
     return err;
 }
 static esp_err_t register_routes(httpd_handle_t server)
@@ -788,7 +827,9 @@ esp_err_t gw_web_start_http(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.ctrl_port = 32769;
     cfg.stack_size = 10240;
-    cfg.max_open_sockets = 2;
+    cfg.max_open_sockets = 4;
+    cfg.recv_wait_timeout = 2;
+    cfg.send_wait_timeout = 2;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     esp_err_t err = httpd_start(&http_server, &cfg);
@@ -807,6 +848,8 @@ esp_err_t gw_web_start_https(const char *cert, const char *key)
     httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
     cfg.httpd.stack_size = 10240;
     cfg.httpd.max_open_sockets = 2;
+    cfg.httpd.recv_wait_timeout = 2;
+    cfg.httpd.send_wait_timeout = 2;
     cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
     cfg.httpd.lru_purge_enable = true;
     cfg.servercert = (const uint8_t *)cert;

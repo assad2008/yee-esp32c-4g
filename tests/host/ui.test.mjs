@@ -98,6 +98,13 @@ test("board views use real route shapes and render message bodies as text", asyn
     await ui.go(route);
     assert.ok(ui.root.innerHTML.includes(label), route);
     assert.ok(!ui.root.innerHTML.includes("<img src=x"));
+    if (route === "inbox")
+      assert.match(ui.root.innerHTML, /class="message-columns"[^>]*><span>发件人/);
+    if (route.startsWith("inbox/")) {
+      assert.match(ui.root.innerHTML, /class="mailbox has-detail"/);
+      assert.match(ui.root.innerHTML, /aria-current="true"/);
+      assert.match(ui.root.innerHTML, /class="mailbox-detail"/);
+    }
   }
 });
 test("logged-out devices show the fixed administrator login form", async () => {

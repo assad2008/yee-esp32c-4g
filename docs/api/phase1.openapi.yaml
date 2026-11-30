@@ -234,11 +234,13 @@ paths:
           description: 凭据或权限不符
   /api/v1/setup/networks:
     get:
-      summary: 热点接口，扫描附近网络
+      summary: 热点接口，启动后台扫描并读取已缓存的网络列表
       security: []
       responses:
         '200':
-          description: 操作成功
+          description: 返回网络列表
+        '202':
+          description: 扫描进行中，返回当前缓存，按 Retry-After 间隔重试
         '403':
           description: 凭据或权限不符
   /api/v1/setup/wifi:

@@ -149,8 +149,9 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
              "autocomplete=off></label><datalist id=nets>");
     char scan[4];
     q(r, "scan", scan, sizeof(scan));
+    bool scanning = false;
     if (*scan) {
-        cJSON *a = wifi_networks(), *item = NULL;
+        cJSON *a = wifi_networks(&scanning), *item = NULL;
         cJSON_ArrayForEach(item, a)
         {
             chunk(r, "<option value='");
@@ -161,7 +162,8 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
     }
     chunk(r, "</datalist><a href='");
     chunk(r, ap ? "/setup?scan=1" : "/basic?box=settings&amp;scan=1");
-    chunk(r, "'>扫描附近网络</a><label>Wi-Fi 密码<input name=password type=password maxlength=63 "
+    chunk(r, scanning ? "'>扫描中，刷新查看结果</a>" : "'>扫描附近网络</a>");
+    chunk(r, "<label>Wi-Fi 密码<input name=password type=password maxlength=63 "
              "autocomplete=new-password placeholder='开放网络可留空'></label>");
     save(r, "试连并保存");
     chunk(r, "<p><a href='");
@@ -254,7 +256,7 @@ static void compose(httpd_req_t *r, const char *csrf, const char *to)
     save(r, "预览分段");
     chunk(r, "</article>");
 }
-esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview)
+esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview, const char *csrf)
 {
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     chunk(r, "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport "
@@ -269,7 +271,7 @@ esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview)
     chunk(r, "</p><pre>");
     escaped(r, strval(in, "text"));
     chunk(r, "</pre>");
-    form(r, "/outbox", "POST", auth_session(r));
+    form(r, "/outbox", "POST", csrf);
     hidden(r, "key", strval(in, "key"));
     hidden(r, "to", strval(in, "to"));
     hidden(r, "text", strval(in, "text"));
