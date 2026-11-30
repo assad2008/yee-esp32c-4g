@@ -1,0 +1,13 @@
+/firmware/build/
+/firmware/managed_components/
+/firmware/sdkconfig
+/firmware/sdkconfig.old
+/tests/host/build/
+/webui/dist/
+/cloud/.wrangler/
+/cloud/wrangler.jsonc
+/cloud/.dev.vars*
+/deploy/tunnel/config.yml
+/factory-esp32c3-*.bin
+/.env
+__pycache__/

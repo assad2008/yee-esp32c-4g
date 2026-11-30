@@ -1,0 +1,21 @@
+{
+  "name": "wifi4g-inbox",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-01-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {"pattern":"sms-ingest.example.com","custom_domain":true},
+    {"pattern":"sms-history.example.com","custom_domain":true}
+  ],
+  "vars": {
+    "DEVICE_ID": "gateway-01",
+    "INGEST_HOST": "sms-ingest.example.com",
+    "HISTORY_HOST": "sms-history.example.com",
+    "ACCESS_ISSUER": "https://YOUR-TEAM.cloudflareaccess.com",
+    "ACCESS_AUD": "replace-with-history-access-application-audience",
+    "ADMIN_EMAILS": "admin@example.com",
+    "ASSET_BASE_URL": "https://assets.example.com/"
+  },
+  "d1_databases": [{"binding":"DB","database_name":"wifi4g-inbox","database_id":"replace-with-your-d1-id","migrations_dir":"migrations"}]
+}

@@ -1,0 +1,15 @@
+{
+  "device": "dev-test",
+  "message": {
+    "message_id": "00000000000000000000000000000001",
+    "content_version": 1,
+    "sender": "+12025550123",
+    "body": "联调\nOK",
+    "received_at": null,
+    "time_source": "unknown",
+    "assembly_state": "complete",
+    "parts_total": 1,
+    "parts_received": 1
+  },
+  "sha256": "4e09bc39d39870ff3520e6d979ae0c551efdbf2507bf9b57d2e8ba235c396170"
+}

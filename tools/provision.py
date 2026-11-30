@@ -1,0 +1,113 @@
+"""Trusted USB setup for a 4gwifi gateway. No flash erase or firmware write."""
+import argparse
+import datetime as dt
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+
+def create_identity(host, addresses):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+    now = dt.datetime.now(dt.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    board_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host + " local CA")])
+    board_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+
+    def builder(subject, issuer, key, days):
+        return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - dt.timedelta(days=1))
+                .not_valid_after(now + dt.timedelta(days=days)))
+
+    ca = (builder(ca_name, ca_name, ca_key, 3650)
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, None, None), True)
+          .sign(ca_key, hashes.SHA256()))
+    san = [x509.DNSName(host)] + [x509.IPAddress(ipaddress.ip_address(a)) for a in addresses]
+    cert = (builder(board_name, ca_name, board_key, 365)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .add_extension(x509.SubjectAlternativeName(san), False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
+            .sign(ca_key, hashes.SHA256()))
+    pem = serialization.Encoding.PEM
+    return ca.public_bytes(serialization.Encoding.DER), {
+        "cert": cert.public_bytes(pem).decode(),
+        "key": board_key.private_bytes(pem, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()).decode()}
+
+
+def exchange(port, line, prefix, timeout=12):
+    port.write((line + "\n").encode())
+    port.flush()
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        result = port.readline().decode("utf-8", "replace").strip()
+        if result.startswith(prefix):
+            return result[len(prefix):].strip()
+    raise RuntimeError("设备未应答，请确认已安装本项目固件，并关闭占用串口的监视器。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", default="COM8")
+    sub = parser.add_subparsers(dest="action", required=True)
+    tls = sub.add_parser("tls", help="生成并通过 USB 安装本设备证书")
+    tls.add_argument("--ip", action="append", default=[], help="加入证书的固定局域网 IP")
+    tls.add_argument("--ca", type=Path, required=True, help="新建 CA 公钥证书文件")
+    for name in ["info", "setup", "recover-admin"]:
+        sub.add_parser(name)
+    sub.add_parser("wifi", help="通过 USB 输入 Wi-Fi，无需连接配网热点")
+    sub.add_parser("cloud", help="从环境变量读取云端配置")
+    args = parser.parse_args()
+    import serial
+    with serial.Serial(args.port, 115200, timeout=.25, write_timeout=5) as port:
+        if args.action == "tls":
+            host = exchange(port, "info", "GW HOST ")
+            if not re.fullmatch(r"4gwifi-[a-f0-9]{4}\.local", host):
+                raise RuntimeError("设备主机名无效")
+            certificate, identity = create_identity(host, ["192.168.4.1", *args.ip])
+            with args.ca.open("xb") as f:
+                f.write(certificate)
+            if exchange(port, "tls " + json.dumps(identity), "GW TLS ") != "OK":
+                raise RuntimeError("设备未保存证书，需重新初始化")
+            print(f"设备证书已安装，信任 {args.ca} 后访问 https://{host}/")
+        elif args.action == "wifi":
+            from getpass import getpass
+            candidate = {"ssid": input("2.4 GHz Wi-Fi 名称："), "password": getpass("Wi-Fi 密码（开放网络留空）：")}
+            if exchange(port, "wifi " + json.dumps(candidate), "GW WIFI ") != "STARTED":
+                raise RuntimeError("试连未开始，请检查凭据长度或等待正在进行的试连")
+            for _ in range(34):
+                time.sleep(2)
+                state = exchange(port, "wifi-status", "GW TRIAL ")
+                if state.startswith(("connected ", "rolled_back ", "save_failed ")):
+                    print(state)
+                    return
+            raise RuntimeError("尚未得到试连结果，运行 setup 或查看 USB 日志")
+        elif args.action == "cloud":
+            config = {key: os.environ[env] for key, env in
+                      [("url", "GW_INGEST_URL"), ("device_id", "GW_DEVICE_ID"), ("token", "GW_DEVICE_TOKEN")]}
+            config["history_url"] = os.environ.get("GW_HISTORY_URL", "")
+            print(exchange(port, "cloud " + json.dumps(config), "GW CLOUD "))
+        elif args.action == "info":
+            print(exchange(port, "info", "GW HOST "))
+        elif args.action == "recover-admin":
+            if input("输入设备串口名确认撤销管理员会话并重新认领：") == args.port:
+                print(exchange(port, "recover-admin CONFIRM", "GW RECOVERY "))
+        else:
+            port.write(b"setup\n")
+            until = time.monotonic() + 12
+            while time.monotonic() < until:
+                line = port.readline().decode("utf-8", "replace").strip()
+                if "4GWIFI SETUP " in line or "4GWIFI CLAIM " in line:
+                    print(line)
+
+
+if __name__ == "__main__":
+    main()

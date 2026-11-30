@@ -1,0 +1,720 @@
+(function () {
+  "use strict";
+  const root = document.querySelector("#app"),
+    historyOnly = root.dataset.mode === "history";
+  const app = {
+    csrf: "",
+    ticket: 0,
+    page: "",
+    status: null,
+    settings: null,
+    unread: false,
+    filter: "",
+    items: [],
+    cursor: null,
+    draft: { to: "", text: "", key: "" },
+    timer: 0,
+  };
+  const paths = {
+    home: "M3 10l9-7 9 7 M5 9v11h5v-6h4v6h5V9",
+    inbox: "M3 13l3-8h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
+    outbox: "M3 11l18-8-6 18-4-7z M11 14l10-11",
+    write: "M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
+    settings: "M4 7h16 M4 17h16 M8 4v6 M16 14v6",
+    radio: "M3 19v-3 M8 19v-7 M13 19V8 M18 19V4",
+    cloud: "M7 18a5 5 0 0 1 0-10 6 6 0 0 1 11 1 4.5 4.5 0 0 1 0 9z",
+    refresh: "M19 8a8 8 0 1 0 1 8 M19 3v6h-6",
+    check: "M4 12l5 5L20 6",
+    chip: "M6 6h12v12H6z M9 2v4 M15 2v4 M9 18v4 M15 18v4 M2 9h4 M2 15h4 M18 9h4 M18 15h4",
+    mail: "M3 5h18v14H3z M3 6l9 7 9-7",
+    clock: "M12 3a9 9 0 1 0 .1 0 M12 7v6l4 2",
+    logout: "M9 4H4v16h5 M10 12h11 M17 8l4 4-4 4",
+  };
+  const icon = (k) =>
+    `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[k]}"/></svg>`;
+  const brand = `<div class="brand"><span class="mark">${icon("radio")}</span><span>短信网关<small>4GWIFI GATEWAY</small></span></div>`;
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const words = {
+    queued: "排队中",
+    searching: "等待蜂窝注册",
+    original_sim: "等待原 SIM 卡",
+    clock_unknown: "等待核实任务期限",
+    waiting_network: "等待网络",
+    sending: "正在发送",
+    submitted: "已提交运营商",
+    unknown: "结果待核实",
+    failed: "发送失败",
+    partial: "部分提交",
+    expired: "任务已过期",
+    unconfigured: "尚未配置",
+    online: "同步正常",
+    idle: "等待新消息",
+    retrying: "等待重试",
+    waiting_clock: "等待设备校时",
+    stored: "模组存储与补读",
+    direct: "直接上报",
+    connected: "试连成功",
+    testing: "正在试连",
+    starting: "准备试连",
+    rolled_back: "试连失败，已回退",
+    save_failed: "保存失败",
+    complete: "完整",
+    incomplete: "缺少分片",
+  };
+  const errors = {
+    AUTH_REQUIRED: "请重新登录管理账号。",
+    SCOPE_DENIED: "凭据或权限无效，请核对后重试。",
+    INVALID_INPUT: "输入不符合要求，请检查号码、密码或配置。",
+    INVALID_NUMBER: "请输入国内 11 位手机号或带 + 的国际号码。",
+    SMS_TOO_LONG: "正文超过 3 个短信分片，请缩短后重试。",
+    UNSUPPORTED_CHARACTER: "正文包含 UCS-2 无法表示的字符，请检查表情符号。",
+    EMPTY_TEXT: "请输入短信正文。",
+    SIM_NOT_READY: "SIM 卡尚未就绪。",
+    SMS_UNSUPPORTED: "当前模组尚未进入短信模式。",
+    QUEUE_FULL: "发件队列已满，请稍后重试。",
+    RATE_LIMITED: "已达到频率或发送限额，请稍后重试。",
+    STORAGE_FULL: "设备存储空间不足。",
+    IDEMPOTENCY_CONFLICT: "本次请求编号已绑定其他内容。",
+    STATE_CONFLICT: "读状态已在另一端更新，请刷新。",
+    CONFLICT: "当前状态无法执行此操作。",
+    NOT_FOUND: "记录已删除或不存在。",
+  };
+  const labels = {
+    home: "设备概览",
+    inbox: historyOnly ? "云端收件历史" : "收件箱",
+    compose: "写短信",
+    outbox: "发件箱",
+    settings: "系统设置",
+    diagnostics: "设备诊断",
+  };
+  const navs = historyOnly
+    ? [["inbox", "cloud"]]
+    : [
+        ["home", "home"],
+        ["inbox", "inbox"],
+        ["compose", "write"],
+        ["outbox", "outbox"],
+        ["settings", "settings"],
+        ["diagnostics", "chip"],
+      ];
+  const word = (s) => words[s] || s || "—";
+  const tag = (s, cls = "") =>
+    `<span class="tag ${cls}"><i class="dot"></i>${esc(s)}</span>`;
+  const num = (n, unit = "") => `${Number(n || 0).toLocaleString()}${unit}`;
+  const date = (v) => {
+    if (!v) return "时间待校准";
+    const d = new Date(typeof v === "number" ? v * 1000 : v);
+    if (historyOnly) return d.toLocaleString("zh-CN", { hour12: false });
+    const offset = app.settings?.utc_offset ?? 480;
+    return new Date(d.getTime() + offset * 60000).toLocaleString("zh-CN", {
+      hour12: false,
+      timeZone: "UTC",
+    });
+  };
+  const empty = (s) => `<div class="empty">${icon("inbox")}${esc(s)}</div>`;
+  const field = (name, label, type = "text", attr = "") =>
+    `<label class="field">${label}<input name="${name}" type="${type}" ${attr}></label>`;
+  const kv = (label, value) =>
+    `<div class="kv"><span class="muted">${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+  const title = (name, note, action = "") =>
+    `<div class="titlebar"><div><h1>${esc(name)}</h1>${note ? `<p>${esc(note)}</p>` : ""}</div>${action}</div>`;
+  const heading = (name, action = "") =>
+    `<div class="panelhead"><h2>${esc(name)}</h2>${action}</div>`;
+  const button = (action, label, cls = "") =>
+    `<button type="button" data-do="${action}" class="${cls}">${label}</button>`;
+  const section = (name, body) =>
+    `<section class="panel">${heading(name)}${body}</section>`;
+  const submit = (label) =>
+    `<button class="primary" type="submit">${label}</button>`;
+  function flash(text) {
+    document.querySelector(".toast")?.remove();
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.role = "status";
+    el.textContent = text;
+    document.body.append(el);
+    setTimeout(() => el.remove(), 4500);
+  }
+  async function api(path, method = "GET", body, extra = {}) {
+    const headers = { Accept: "application/json", ...extra };
+    if (app.csrf) headers["X-CSRF-Token"] = app.csrf;
+    if (historyOnly && method !== "GET")
+      headers["X-Gateway-Action"] = "history";
+    if (body) headers["Content-Type"] = "application/json";
+    let r;
+    try {
+      r = await fetch("/api/v1/" + path, {
+        method,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      throw Error("未收到设备响应，请确认网络连接后重试。");
+    }
+    const v = await r.json();
+    if (!r.ok) {
+      if (r.status === 401 && !historyOnly && app.csrf) {
+        app.csrf = "";
+        login(true);
+      }
+      throw Error(
+        errors[v.error?.code] || `请求失败（${v.error?.code || r.status}）`,
+      );
+    }
+    return v;
+  }
+  function login(claimed) {
+    app.page = "login";
+    app.ticket++;
+    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>${claimed ? "管理员登录" : "认领这台网关"}</h1><p>${claimed ? "登录以管理本机短信与网络。" : "从设备 USB 串口读取认领码，设置管理员密码。"}</p><form id="login" data-claimed="${claimed}">${claimed ? "" : field("code", "一次性认领码", "text", "required autocomplete=off")}${field("password", claimed ? "管理员密码" : "设置管理员密码", "password", `required minlength=10 maxlength=128 autocomplete=${claimed ? "current-password" : "new-password"}`)}${submit(claimed ? "登录" : "认领并登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
+  }
+  function shell(page, body) {
+    root.innerHTML = `<div class="shell"><aside class="rail">${brand}<nav aria-label="主导航">${navs.map(([p, i]) => `<a class="navlink ${page === p ? "active" : ""}" href="#${p}" ${page === p ? 'aria-current="page"' : ""}>${icon(i)}${labels[p]}</a>`).join("")}</nav><div class="foot">${historyOnly ? "" : `<a href="/basic">本机基础管理 ↗</a>${button("logout", icon("logout") + " 退出登录", "ghost")}`}</div></aside><div class="stage"><header class="top"><span>短信网关　/　<strong>${labels[page] || ""}</strong></span><span>${esc(historyOnly ? "云端历史" : app.status?.network?.hostname || "本机管理")}</span></header><main class="main" id="content">${body}</main></div></div>`;
+  }
+  function rows(list, box) {
+    if (!list.length)
+      return empty(box === "inbox" ? "暂无符合条件的来信" : "暂无发件任务");
+    return list
+      .map((r) => {
+        const inbox = box === "inbox",
+          s = inbox ? (r.read ? "已读" : "未读") : word(r.status);
+        return `<button class="msg" data-open="${box}/${esc(r.id)}"><span class="avatar">${icon(inbox ? "mail" : "outbox")}</span><span><strong>${esc(inbox ? r.sender : r.to)}</strong><small>${esc(r.excerpt || "（空正文）")}</small></span>${tag(s, ["failed", "partial", "unknown"].includes(r.status) ? "bad" : r.status === "queued" ? "wait" : "")}</button>`;
+      })
+      .join("");
+  }
+  function overview(s, recent) {
+    const bars =
+      s.signal >= 0 && s.signal <= 31 ? Math.ceil((s.signal / 31) * 5) : 0;
+    const metric = (destination, i, label, n) =>
+      `<button class="metric" data-open="${destination}"><header>${icon(i)}${label}</header><strong>${num(n)}</strong></button>`;
+    return (
+      title(
+        "设备概览",
+        "本机网络、短信与同步状态",
+        button("compose", icon("write") + " 写短信", "primary"),
+      ) +
+      `<section class="hero"><div><div class="eyebrow">ESP32-C3　/　ML307A</div><h2>${s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪"}</h2><p>${esc(s.network?.ssid || "Wi-Fi 未连接")}　·　${esc(s.network?.ip || "尚未取得 IP")}</p></div><div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></section>
+ <div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
+ <div class="cols"><section class="panel">${heading("最近来信", '<a href="#inbox">全部来信 →</a>')}${rows(recent.items, "inbox")}</section>${section("设备连接", kv("Wi-Fi", s.wifi_has_ip ? "局域网已连接" : "离线") + kv("SIM 卡", s.sim_ready ? "已识别" : "待识别") + kv("蜂窝网络", s.cell_registered ? "已注册" : "待注册") + kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测")) + kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) + kv("云端", word(s.cloud_status)))}</div>`
+    );
+  }
+  function listPage(box) {
+    const inbox = box === "inbox",
+      historyUrl = app.settings?.history_url;
+    const options = inbox
+      ? `<div class="actions">${["全部", "未读"].map((s, i) => `<button data-unread="${i}" aria-pressed="${!!i === app.unread}">${s}</button>`).join("")}</div>`
+      : `<select id="task-filter" aria-label="发件状态">${["", "queued", "waiting_network", "sending", "submitted", "partial", "unknown", "failed", "expired"].map((s) => `<option value="${s}" ${s === app.filter ? "selected" : ""}>${s ? word(s) : "全部状态"}</option>`).join("")}</select>`;
+    return (
+      title(
+        labels[box],
+        historyOnly
+          ? "开发板离线时仍可查阅已同步的来信。"
+          : inbox
+            ? "保存在设备上的近期短信。"
+            : "按任务追踪分片的提交结果。",
+        !historyOnly && inbox && /^https:\/\//.test(historyUrl)
+          ? `<a href="${esc(historyUrl)}" target="_blank" rel="noreferrer">云端历史 ↗</a>`
+          : "",
+      ) +
+      `<section class="panel"><div class="split filters">${options}${button("refresh", icon("refresh") + " 刷新", "ghost")}</div>${rows(app.items, box)}${app.cursor ? button("more", "加载更多", "more") : ""}</section>`
+    );
+  }
+  async function loadPage(box, more = false) {
+    const query = new URLSearchParams({ limit: "20" });
+    if (more && app.cursor) query.set("cursor", app.cursor);
+    if (box === "inbox" && app.unread) query.set("unread", "true");
+    if (box === "outbox" && app.filter) query.set("status", app.filter);
+    const generation = app.ticket;
+    const result = await api(box + "?" + query);
+    if (generation !== app.ticket) return false;
+    app.items = more ? [...app.items, ...result.items] : result.items;
+    app.cursor = result.next_cursor;
+    return true;
+  }
+  function detail(box, r) {
+    const inbox = box === "inbox",
+      number = inbox ? r.sender : r.to;
+    const reply =
+      inbox && !historyOnly && /^(\+[1-9]\d{2,14}|1\d{10})$/.test(number);
+    const carrierTime = r.carrier_at || (r.time_source === "modem" ? r.received_at : null);
+    const deviceTime = r.created || (r.time_source === "modem" ? null : r.received_at);
+    app.detail = r;
+    return (
+      `<a class="back" href="#${box}">← 返回${labels[box]}</a>` +
+      title(inbox ? "来信详情" : "发件详情", date(deviceTime || carrierTime)) +
+      `<article class="panel form-panel">${heading(number, inbox ? tag(r.read ? "已读" : "未读") : tag(word(r.status)))}<div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
+ ${
+   inbox
+     ? kv("运营商短信时间", carrierTime ? date(carrierTime) : "无有效记录") +
+       kv("设备入库时间", date(deviceTime)) + kv(
+         "分片",
+         `${r.parts_received}/${r.parts_total}${r.missing?.length ? " · 缺少 " + r.missing.join("、") : ""}`,
+       )
+     : kv("提交进度", `${r.parts_submitted}/${r.parts_total} 段 · 送达未确认`) +
+       kv("来源", r.owner) +
+       kv("任务编号", r.id) +
+       (r.parts || [])
+         .map((p) =>
+           kv(
+             `第 ${p.number} 段`,
+             `${word(p.state)}${p.mr >= 0 ? " · MR " + p.mr : ""}${p.submitted_at ? " · " + date(p.submitted_at) : ""}`,
+           ),
+         )
+         .join("") +
+       (r.error ? kv("错误", r.error) : "") +
+       (r.hold_reason ? kv("等待原因", word(r.hold_reason)) : "")
+ }
+ <div class="actions">${reply ? button("reply", "回复短信", "primary") : ""}${inbox ? button("mark", r.read ? "标为未读" : "标为已读") : ""}${!inbox && !["queued", "sending", "waiting_network"].includes(r.status) ? button("resend", "再次发送") : ""}${r.status === "waiting_network" ? button("abandon", "放弃等待") : ""}${button("refresh", "刷新", "ghost")}${inbox || !["queued", "sending", "waiting_network"].includes(r.status) ? button("delete", "删除", "danger") : ""}</div></article>`
+    );
+  }
+  function composing() {
+    return (
+      title("写短信", "确认号码与预估分段后提交。") +
+      `<form id="compose" class="panel form-panel">${field("to", "收件号码", "tel", `value="${esc(app.draft.to)}" placeholder="+86 或国内手机号" required`)}
+ <label class="field">短信正文<textarea name="text" rows="7" required placeholder="输入要发送的内容…">${esc(app.draft.text)}</textarea></label>
+ <div class="split"><output id="preview">输入后预览编码与分段</output>${submit("确认发送")}</div></form>`
+    );
+  }
+  function settings(keys) {
+    const s = app.settings,
+      n = app.status?.network || {};
+    return (
+      title("系统设置", "网络连接、资源地址与调用凭据。") +
+      `<div class="cols"><div>` +
+      section(
+        "Wi-Fi 网络",
+        `<p class="muted">${esc(n.ssid || "尚未连接")} · ${esc(n.ip || "")} · ${esc(n.trial === "idle" ? "待机" : word(n.trial))}</p><form id="wifi">${field("ssid", "新网络名称", "text", "required maxlength=32")}${field("password", "Wi-Fi 密码", "password", "maxlength=63 autocomplete=new-password")}${submit("试连并保存")}</form>`,
+      ) +
+      section(
+        "前端资源地址",
+        `<form id="cdn">${field("url", "HTTPS CDN 基址", "url", `required value="${esc(s.asset_base_url)}" placeholder="https://cdn.example.com/4gwifi/"`)}<div class="actions">${submit("校验并保存")}${button("reset-assets", "恢复本机界面")}</div></form>`,
+      ) +
+      section("离线管理", '<a href="/basic">打开本机基础管理 →</a>') +
+      section(
+        "修改管理员密码",
+        `<form id="password">${field("old", "当前密码", "password", "required autocomplete=current-password")}${field("password", "新密码", "password", "required minlength=10 maxlength=128 autocomplete=new-password")}${submit("保存密码")}</form>`,
+      ) +
+      `</div><div>` +
+      section(
+        "业务 API Key",
+        `${keys.map((k) => `<div class="kv"><span>${esc(k.owner)}<small class="hint mono">${esc(k.id)}</small></span><button data-revoke="${esc(k.id)}" class="danger">撤销</button></div>`).join("")}<form id="issue">${field("owner", "调用方标识", "text", 'required maxlength=40 placeholder="例如 workbench"')}${submit("签发 Key")}</form><output id="new-key"></output>`,
+      ) +
+      section(
+        "显示时区",
+        '<form id="timezone"><label class="field">UTC 偏移（分钟）<input type="number" name="utc_offset" min="-720" max="840" step="15" value="' +
+          Number(s.utc_offset ?? 480) +
+          '" required></label>' +
+          submit("保存时区") +
+          "</form>",
+      ) +
+      section(
+        "发送限额",
+        `<form id="limits"><div class="two">${field("minute", "每分钟段数", "number", `required min=1 max=100 value=${Number(s.minute)}`)}${field("day", "24 小时段数", "number", `required min=1 max=10000 value=${Number(s.day)}`)}</div><div class="two">${field("client_minute", "每个调用方 / 分钟", "number", "required min=1 max=100 value=" + Number(s.client_minute ?? 3))}${field("client_day", "每个调用方 / 24 小时", "number", "required min=1 max=10000 value=" + Number(s.client_day ?? 30))}</div>${submit("保存限额")}</form>`,
+      ) +
+      `</div></div>`
+    );
+  }
+  function capacity(bytes, total) {
+    return Number.isFinite(bytes) && Number.isFinite(total)
+      ? (bytes / 1024).toFixed(1) + " / " + (total / 1024).toFixed(1) + " KiB" : "未知";
+  }
+  function diagnostics(s, logs) {
+    return (
+      title(
+        "设备诊断",
+        "状态采集自本机。",
+        button("refresh", icon("refresh") + " 刷新"),
+      ) +
+      `<div class="cols">${section(
+        "运行状态",
+        kv("固件版本", s.firmware) +
+          kv("模组型号", s.model || "尚未识别") +
+          kv("模组固件", s.revision || "尚未识别") +
+          kv("模组通信", s.modem_responding ? "有应答" : "无应答") +
+          kv("收件通道", s.rx_description || (s.sms_rx_ready ? "就绪" : "待就绪")) +
+          (["stored", "direct"].includes(s.rx_mode) ? kv("接收方式", word(s.rx_mode)) : "") +
+          (s.rx_blocked_slots ? kv("模组待补读", s.rx_blocked_slots + " 个已记录槽位 · " + s.rx_slot_description) : "") +
+          kv("直报丢失计数", s.rx_direct_lost ?? "—") +
+          kv("发件通道", s.sms_tx_ready ? "就绪" : "待就绪") +
+          kv("蜂窝信号 CSQ", s.signal === 99 ? "未知" : s.signal) +
+          kv("系统时间", s.time_trusted ? "已校时" : "等待校时") +
+          kv(
+            "最大连续可用堆",
+            num(Math.floor((s.largest_free_block || 0) / 1024), " KiB"),
+          ) +
+          kv("发件队列峰值", num(s.queue_high_water, " 条")) +
+          kv("模组任务最低剩余栈", num(s.modem_stack_free, " B")) +
+          kv("接收异常计数", s.rx_errors || 0) +
+          kv("当前可用堆", num(Math.round(s.free_heap / 1024), " KiB")) +
+          kv("最低可用堆", num(Math.round(s.min_heap / 1024), " KiB")),
+      )}
+ ${section("存储与归档", kv("本地存储", s.storage_writable ? "可写" : "只读或不可用") + kv("本机来信", num(s.inbox_count, " 封")) + kv("文件系统剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) + kv("完整来信已用 / 预算", capacity(s.inbox_complete_bytes, s.inbox_budget)) + kv("未完成分片已用 / 预算", capacity(s.fragment_bytes, s.fragment_budget)) + kv("发件已用 / 预算", capacity(s.outbox_bytes, s.outbox_budget)) + kv("可用记录索引", s.record_slots_free ?? "—") + kv("待同步", num(s.cloud_pending, " 封")) + kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—") + kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执"))}</div>${section(
+   "云同步诊断",
+   kv("当前状态", word(s.cloud_status)) +
+     (s.cloud_last_error ? kv("最近一次失败", s.cloud_error_description || s.cloud_last_error) +
+       kv("失败时间", date(s.cloud_error_at)) + kv("关联来信", s.cloud_error_message_id) +
+       (s.cloud_last_http ? kv("HTTP 状态", s.cloud_last_http) : "") : "") +
+     (s.cloud_retry_in ? kv("下次重试", s.cloud_retry_in + " 秒后") : "")
+ )}${section(
+   "最近失败请求",
+   logs.filter(l => l.error).map(l => kv(l.owner + " · " + l.operation,
+     l.result + " · " + l.error + " · " + l.request_id + " · " + date(l.created))).join("") || empty("暂无失败记录")
+ )}${section(
+   "近期操作",
+   logs.some(l => !l.error)
+     ? logs.filter(l => !l.error)
+         .slice(0, 12)
+         .map((l) =>
+           kv(
+             l.owner + " · " + l.operation,
+             l.result + " · " + date(l.created),
+           ),
+         )
+         .join("")
+     : empty("暂无操作记录"),
+ )}`
+    );
+  }
+  async function render() {
+    const [raw, id] = location.hash.slice(1).split("/");
+    const page = navs.some(([k]) => k === raw)
+      ? raw
+      : historyOnly
+        ? "inbox"
+        : "home";
+    const version = ++app.ticket;
+    app.page = page;
+    if (!root.querySelector(".shell")) shell(page, empty("正在读取数据…"));
+    try {
+      let body;
+      if (!historyOnly && ["home", "diagnostics", "settings"].includes(page))
+        app.status = await api("status");
+      if (version !== app.ticket) return;
+      if (!historyOnly && (!app.settings || page === "settings"))
+        app.settings = await api("admin/settings");
+      if (version !== app.ticket) return;
+      if (page === "home")
+        body = overview(app.status, await api("inbox?limit=4"));
+      else if (page === "inbox" || page === "outbox") {
+        if (id)
+          body = detail(page, await api(page + "/" + encodeURIComponent(id)));
+        else {
+          if (!(await loadPage(page))) return;
+          body = listPage(page);
+        }
+      } else if (page === "compose") body = composing();
+      else if (page === "settings") body = settings(await api("admin/keys"));
+      else body = diagnostics(app.status, await api("diagnostics/audit"));
+      if (version === app.ticket) {
+        shell(page, body);
+        if (page === "compose" && app.draft.text) preview();
+      }
+    } catch (e) {
+      if (version === app.ticket)
+        shell(
+          page,
+          `<section class="error">${esc(e.message)}　${button("refresh", "重新读取")}</section>`,
+        );
+    }
+  }
+  function confirmAction(titleText, message, yes = "确认") {
+    return new Promise((resolve) => {
+      const d = document.createElement("dialog");
+      d.innerHTML = `<h2>${esc(titleText)}</h2><p>${esc(message)}</p><form method="dialog" class="actions"><button value="cancel">取消</button><button class="primary" value="yes">${esc(yes)}</button></form>`;
+      document.body.append(d);
+      d.addEventListener(
+        "close",
+        () => {
+          const ok = d.returnValue === "yes";
+          d.remove();
+          resolve(ok);
+        },
+        { once: true },
+      );
+      d.showModal();
+    });
+  }
+  function preview() {
+    clearTimeout(app.timer);
+    const text = app.draft.text,
+      el = document.querySelector("#preview");
+    if (!text || !el) return;
+    app.timer = setTimeout(async () => {
+      try {
+        const v = await api("sms/preview", "POST", { text });
+        if (text === app.draft.text)
+          el.textContent = `${v.encoding} · 预计计费 ${v.parts_total} 段`;
+      } catch (e) {
+        if (text === app.draft.text) el.textContent = e.message;
+      }
+    }, 350);
+  }
+  root.addEventListener("input", (e) => {
+    if (e.target.form?.id === "compose") {
+      app.draft[e.target.name] = e.target.value;
+      app.draft.key = "";
+      if (e.target.name === "text") preview();
+    }
+  });
+  root.addEventListener("change", (e) => {
+    if (e.target.id === "task-filter") {
+      app.filter = e.target.value;
+      render();
+    }
+  });
+  root.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.dataset.busy) return;
+    f.dataset.busy = "1";
+    const b = f.querySelector('[type="submit"]');
+    if (b) b.disabled = true;
+    const d = Object.fromEntries(new FormData(f));
+    try {
+      switch (f.id) {
+        case "login":
+          await api(
+            f.dataset.claimed === "true" ? "session" : "claim",
+            "POST",
+            d,
+          );
+          await start();
+          break;
+        case "compose": {
+          const v = await api("sms/preview", "POST", { text: d.text });
+          if (
+            !(await confirmAction(
+              "确认发送",
+              `向 ${d.to} 发送 ${v.parts_total} 段短信，运营商可能按段计费。`,
+              "发送",
+            ))
+          )
+            break;
+          app.draft.key ||= crypto.randomUUID();
+          const r = await api("outbox", "POST", d, {
+            "Idempotency-Key": app.draft.key,
+          });
+          app.draft = { to: "", text: "", key: "" };
+          location.hash = "outbox/" + r.id;
+          flash("已受理，可在此查看提交进度。");
+          break;
+        }
+        case "wifi":
+          await api("settings/wifi/test", "POST", d);
+          flash("已开始试连，60 秒内完成。连接中断时请切换至设备所在网络。");
+          break;
+        case "issue": {
+          const r = await api("admin/keys", "POST", d);
+          await render();
+          const el = document.querySelector("#new-key");
+          if (el)
+            el.innerHTML = `<p>请复制本次签发的 Key，仅显示一次。</p><code class="token">${esc(r.token)}</code>`;
+          break;
+        }
+        case "password":
+          await api("admin/password", "POST", d);
+          app.csrf = "";
+          login(true);
+          flash("密码已修改，请重新登录。");
+          break;
+        case "timezone":
+          await api("admin/settings", "PATCH", {
+            utc_offset: Number(d.utc_offset),
+          });
+          app.settings.utc_offset = Number(d.utc_offset);
+          flash("显示时区已保存。");
+          break;
+        case "limits":
+          await api("admin/settings", "PATCH", {
+            minute: Number(d.minute),
+            day: Number(d.day),
+            client_minute: Number(d.client_minute),
+            client_day: Number(d.client_day),
+          });
+          flash("发送限额已保存。");
+          break;
+        case "cdn": {
+          const t = await api("admin/assets/test", "POST", {
+            asset_base_url: d.url,
+          });
+          location.assign(
+            "/assets/check?test=" + encodeURIComponent(t.test_id),
+          );
+          break;
+        }
+      }
+    } catch (err) {
+      flash(err.message);
+    } finally {
+      delete f.dataset.busy;
+      if (b) b.disabled = false;
+    }
+  });
+  root.addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const a = b.dataset.do;
+    try {
+      if (b.dataset.open) {
+        location.hash = b.dataset.open;
+        return;
+      }
+      if (b.dataset.unread !== undefined) {
+        app.unread = b.dataset.unread === "1";
+        await render();
+        return;
+      }
+      if (b.dataset.revoke) {
+        if (!(await confirmAction("撤销 API Key", "该凭据将立即失效。")))
+          return;
+        await api("admin/keys/" + b.dataset.revoke, "DELETE");
+        await render();
+        return;
+      }
+      if (!a) return;
+      b.disabled = true;
+      if (a === "compose") location.hash = "compose";
+      else if (a === "refresh") {
+        if (app.page === "diagnostics") {
+          await api("diagnostics/refresh", "POST", {});
+          flash("已请求模组刷新。");
+        }
+        await render();
+      } else if (a === "more") {
+        if (await loadPage(app.page, true)) shell(app.page, listPage(app.page));
+      } else if (a === "logout") {
+        await api("session", "DELETE");
+        app.csrf = "";
+        app.settings = null;
+        app.draft = { to: "", text: "", key: "" };
+        login(true);
+      } else if (a === "abandon") {
+        if (
+          await confirmAction(
+            "放弃等待发送？",
+            "已提交的分片将保留记录，尚未提交的分片将停止发送。",
+          )
+        ) {
+          await api("outbox/" + app.detail.id + "/cancel", "POST", {});
+          await render();
+        }
+      } else if (a === "resend") {
+        if (
+          ["partial", "unknown"].includes(app.detail.status) &&
+          !(await confirmAction(
+            "再次创建发件任务？",
+            "此前可能已有分片提交。再次发送可能造成重复接收和计费。",
+            "继续编辑",
+          ))
+        )
+          return;
+        app.draft = { to: app.detail.to, text: app.detail.text, key: "" };
+        location.hash = "compose";
+      } else if (a === "reply") {
+        app.draft = { to: app.detail.sender, text: "", key: "" };
+        location.hash = "compose";
+      } else if (a === "mark") {
+        await api("inbox/" + app.detail.id, "PATCH", {
+          read: !app.detail.read,
+          base_state_version: app.detail.state_version || 0,
+        });
+        await render();
+      } else if (
+        a === "delete" &&
+        (await confirmAction(
+          "删除这条记录？",
+          app.detail.status === "unknown"
+            ? "提交结果仍待核实，删除后无法在列表中追踪。"
+            : "删除后将从列表移除。来信的删除操作会同步到云端。",
+          "删除",
+        ))
+      ) {
+        await api(app.page + "/" + app.detail.id, "DELETE", { confirm: true });
+        location.hash = app.page;
+        flash("记录已删除。");
+      } else if (
+        a === "reset-assets" &&
+        (await confirmAction(
+          "恢复本机界面？",
+          "下次访问将打开设备内置管理页。",
+        ))
+      ) {
+        await api("admin/settings", "PATCH", { reset_assets: true });
+        location.assign("/basic");
+      }
+    } catch (err) {
+      flash(err.message);
+    } finally {
+      b.disabled = false;
+    }
+  });
+  async function start() {
+    if (historyOnly) {
+      await render();
+      return;
+    }
+    try {
+      const s = await api("session");
+      if (!s.authenticated) {
+        login(s.claimed);
+        return;
+      }
+      app.csrf = s.csrf;
+      await render();
+    } catch (err) {
+      root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<p>${esc(err.message)}</p><a href="/basic">打开本机基础管理</a></section></div>`;
+    }
+  }
+  window.addEventListener("hashchange", () => {
+    if (historyOnly || app.csrf) {
+      render();
+      window.scrollTo(0, 0);
+    }
+  });
+  let polling = false;
+  setInterval(async () => {
+    if (
+      document.hidden ||
+      !app.csrf ||
+      polling ||
+      document.querySelector("dialog") ||
+      !["home", "diagnostics"].includes(app.page)
+    )
+      return;
+    polling = true;
+    try {
+      const s = await api("status");
+      const relevant = (x) =>
+        [
+          x?.unread,
+          x?.queued,
+          x?.cloud_pending,
+          x?.sms_tx_ready,
+          x?.cell_registered,
+          x?.inbox_count,
+          x?.network?.ip,
+          x?.signal, x?.rx_reason, x?.rx_blocked_slots, x?.cloud_status, x?.cloud_error_at,
+          x?.storage_free_bytes, x?.rx_direct_lost,
+        ].join("|");
+      if (relevant(app.status) !== relevant(s)) await render();
+    } catch {
+    } finally {
+      polling = false;
+    }
+  }, 20000);
+  start();
+})();

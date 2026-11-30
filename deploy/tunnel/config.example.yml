@@ -1,0 +1,13 @@
+# Replace the origin IP, CA path, tunnel ID and credentials path on the connector host.
+tunnel: REPLACE_WITH_TUNNEL_ID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_ID.json
+originRequest:
+  originServerName: 4gwifi-xxxx.local
+  caPool: /etc/cloudflared/sms-origin-ca.pem
+ingress:
+  - hostname: sms-admin.example.com
+    service: https://192.168.1.60:443
+  - hostname: sms-api.example.com
+    path: '^/api/v1/outbox(/out_[0-9a-f]{32})?$'
+    service: https://192.168.1.60:443
+  - service: http_status:404

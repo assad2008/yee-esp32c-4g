@@ -1,0 +1,53 @@
+# 静态前端、云端历史与远程管理
+
+使用 pubapp.dev 上线时，请按[专用部署手册](./cloudflare-pubapp-dev.md)配置域名、权限和设备上报，再逐项验收。
+
+## 升级至支持短信中心时间的版本
+
+先发布当前 Web 静态资源，在 `cloud` 目录执行 `npx wrangler@4 d1 migrations apply wifi4g-inbox --remote` 应用 `0002_carrier_time.sql`，再部署 Worker，最后更新设备固件。迁移只增加可空字段。旧固件的上传和旧回执继续使用原摘要，已有历史的短信中心时间保持空值。新固件收到有效短信中心时间时，会把它纳入回执摘要。
+
+
+## 发布前端
+
+在根目录运行 `node webui/build.mjs --pin`。将 `webui/dist/` 的内容原样发布到 Cloudflare Pages 或 HTTPS 静态主机。分发目录包括 `releases/`、`manifest.json` 和 `_headers`。固件和 Worker 各自使用同次生成的清单。保留已有设备正在使用的旧版本文件，避免 CDN 二次压缩改写 JS/CSS 的解压后字节。
+
+在已经认领的板上打开 `/basic?box=settings`。在“资源地址”填入以斜杠结尾的 HTTPS 基址，点击“校验并保存”。浏览器匿名下载两个文件并核对 SHA-384，成功后重新打开设备首页。首装未配置 CDN 时，首页直接提供本机基础管理。云端历史的资源基址在 Worker 中独立配置。
+
+## Worker 和 D1
+
+在 Cloudflare 为历史域创建 Access 自托管应用，Allow 策略只允许本设备管理员。记录该应用的 AUD 和团队 HTTPS 域名。上报域、历史域和静态资源域分别使用自己的地址。
+
+```powershell
+cd cloud
+Copy-Item wrangler.example.jsonc wrangler.jsonc
+npx wrangler d1 create wifi4g-inbox
+```
+
+将返回的数据库 ID 填入 `wrangler.jsonc`。同步替换两个自定义域名及 `INGEST_HOST`、`HISTORY_HOST`、`DEVICE_ID`、`ACCESS_ISSUER`、`ACCESS_AUD`、`ADMIN_EMAILS`、`ASSET_BASE_URL`。单设备部署的管理员邮箱白名单绑定此实例的设备 ID。将独立随机设备上报令牌设为 Worker Secret。
+
+```powershell
+npx wrangler secret put DEVICE_TOKEN
+npx wrangler d1 migrations apply wifi4g-inbox --remote
+npx wrangler deploy
+```
+
+在可信 USB 维护终端，将同一个上报令牌放入 `GW_DEVICE_TOKEN` 环境变量。其余三项如下，使用自己的域名。上报基址只包含 HTTPS 协议和主机，末尾无斜杠。
+
+```powershell
+$env:GW_DEVICE_ID = 'gateway-01'
+$env:GW_INGEST_URL = 'https://sms-ingest.example.com'
+$env:GW_HISTORY_URL = 'https://sms-history.example.com/'
+python tools/provision.py --port COM8 cloud
+```
+
+设备取得可信时间后，经 HTTPS 发送已持久化的来信。本机确认消息 ID、版本和摘要后才更新同步状态。Worker 单独验证 Access 签名、受众、签发方、时效与管理员邮箱。在设备关闭的情况下，历史域仍可访问已同步记录。历史页的读状态和删除通过同源接口提交，删除标记防止旧正文重放。
+
+## 实时管理和业务 API
+
+现场运行 cloudflared 的电脑、路由器或 NAS 需要能访问板卡。复制并修改 `deploy/tunnel/config.example.yml`。将设备 CA 从 DER 转为 PEM（例如 `certutil -encode gateway-01-ca.cer sms-origin-ca.pem`），将 `originServerName` 改为设备证书里的实际主机名，`service` 改为局域网保留 IP。
+
+为实时管理域单独设置 Access 管理员策略；为业务 API 域建立 Service Auth 策略。业务系统同时提供 `CF-Access-Client-Id`、`CF-Access-Client-Secret` 和设备自己的 `Authorization: Bearer …`。隧道模板的 API 域只匹配发件集合及指定格式的单条任务路径，设备仍检查方法、身份与任务归属。使用 cloudflared 的 `tunnel ingress validate` 检查现场配置，再在手机蜂窝网络测试。
+
+## 上板验收
+
+使用带唯一编号的测试短信串起收件、网页回复、API 提交、分片回执、手机实收和 D1 历史。随后断开 Wi-Fi 发来一条新信，恢复网络核对补传。最后分别关闭连接器和开发板，验证局域网、云历史和实时入口各自的行为。填盘、断电窗口、弱信号和 24 小时压测按开发计划 T01～T20 记录。

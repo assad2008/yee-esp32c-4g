@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+const source = await readFile(
+  new URL("../../webui/src/app.js", import.meta.url),
+  "utf8",
+);
+function mount({ mode = "", authenticated = true, claimed = true } = {}) {
+  const callbacks = {},
+    reads = [],
+    root = {
+      dataset: { mode },
+      innerHTML: "",
+      querySelector: (s) =>
+        s === ".shell" && root.innerHTML.includes('class="shell"'),
+      addEventListener(name, fn) {
+        callbacks[name] = fn;
+      },
+    };
+  const item = {
+    id: "1".repeat(32),
+    sender: "+8613800000000",
+    text: "<img src=x onerror=alert(1)>",
+    excerpt: "<img src=x>",
+    parts_total: 1,
+    parts_received: 1,
+  };
+  const location = { hash: "" },
+    doc = { querySelector: (s) => (s === "#app" ? root : null), hidden: false };
+  const win = {
+    addEventListener(n, cb) {
+      callbacks[n] = cb;
+    },
+    scrollTo() {},
+  };
+  const respond = async (p) => {
+    reads.push(p);
+    let v;
+    if (p === "/api/v1/session")
+      v = { authenticated, claimed, csrf: "test-token" };
+    else if (p === "/api/v1/status")
+      v = {
+        network: { ssid: "Office", ip: "192.168.1.60" },
+        sms_tx_ready: true, sms_rx_ready: false, rx_reason: "slot_pending",
+        rx_description: "模组仍有来信待补读", rx_blocked_slots: 1, rx_slot_description: "模组读槽失败",
+        storage_total_bytes: 655360, storage_free_bytes: 4096, cloud_status: "retrying",
+        cloud_last_error: "token_rejected", cloud_last_http: 401, cloud_error_description: "上报令牌无效",
+        signal: 23,
+        unread: 1,
+      };
+    else if (p.includes("admin/settings"))
+      v = { minute: 5, day: 50, history_url: "https://history.test/" };
+    else if (p.includes("admin/keys") || p.includes("diagnostics/audit"))
+      v = [];
+    else if (p.includes("/inbox/")) v = item;
+    else if (p.includes("inbox?") || p.includes("outbox?"))
+      v = { items: [item], next_cursor: null };
+    else throw Error("unexpected " + p);
+    return Response.json(v);
+  };
+  vm.runInNewContext(source, {
+    document: doc,
+    location,
+    window: win,
+    fetch: respond,
+    AbortSignal,
+    URLSearchParams,
+    crypto,
+    setTimeout,
+    clearTimeout,
+    setInterval() {},
+    console,
+  });
+  return {
+    root,
+    reads,
+    async go(hash) {
+      location.hash = "#" + hash;
+      callbacks.hashchange();
+      await new Promise((r) => setImmediate(r));
+    },
+  };
+}
+test("board views use real route shapes and render message bodies as text", async () => {
+  const ui = mount();
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /短信通道已就绪/);
+  assert.match(ui.root.innerHTML, /&lt;img/);
+  for (const [route, label] of [
+    ["inbox", "全部"],
+    ["inbox/" + "1".repeat(32), "回复短信"],
+    ["outbox", "全部状态"],
+    ["compose", "确认发送"],
+    ["settings", "校验并保存"],
+    ["diagnostics", "近期操作"],
+  ]) {
+    await ui.go(route);
+    assert.ok(ui.root.innerHTML.includes(label), route);
+    assert.ok(!ui.root.innerHTML.includes("<img src=x"));
+  }
+});
+test("unclaimed and logged-out board show only the corresponding form", async () => {
+  for (const claimed of [false, true]) {
+    const ui = mount({ authenticated: false, claimed });
+    await new Promise((r) => setImmediate(r));
+    assert.match(ui.root.innerHTML, claimed ? /管理员登录/ : /一次性认领码/);
+    assert.deepEqual(ui.reads, ["/api/v1/session"]);
+  }
+});
+test("diagnostics shows a retained slot, physical capacity and the cloud failure reason", async () => {
+  const ui = mount();
+  await new Promise(r => setImmediate(r));
+  await ui.go("diagnostics");
+  for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401"])
+    assert.ok(ui.root.innerHTML.includes(label), label);
+});
+test("cloud history works without a board, and presents no send controls", async () => {
+  const ui = mount({ mode: "history" });
+  await new Promise((r) => setImmediate(r));
+  await ui.go("inbox/" + "1".repeat(32));
+  assert.ok(ui.reads.every((p) => p.startsWith("/api/v1/inbox")));
+  assert.ok(!ui.root.innerHTML.includes("回复短信"));
+  assert.match(ui.root.innerHTML, /标为已读/);
+});

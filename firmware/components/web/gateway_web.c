@@ -1,0 +1,747 @@
+#include "gateway_web.h"
+#include "basic.h"
+#include "cloud_client.h"
+#include "config_store.h"
+#include "esp_heap_caps.h"
+#include "esp_https_server.h"
+#include "esp_system.h"
+#include "lwip/sockets.h"
+#include "mailbox.h"
+#include "modem_probe.h"
+#include "runtime_status.h"
+#include "ui_manifest.h"
+#include "wifi_manager.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+static char asset[161], candidate[161], test_id[33], test_session[33];
+static int64_t test_exp;
+static char ap_nonce[33], request_id[21];
+static const char *base = "/api/v1";
+void gw_web_auth_init(void)
+{
+    auth_init();
+    random_hex(ap_nonce, 16);
+    gw_config_read("asset_base_url", asset, sizeof(asset));
+}
+bool gw_web_reset_usb(void) { return auth_reset_usb(); }
+const char *web_setup_nonce(void) { return ap_nonce; }
+bool web_asset_url(const char *s)
+{
+    if (strncmp(s, "https://", 8) || strlen(s) > 160 || s[strlen(s) - 1] != '/')
+        return false;
+    const char *host = s + 8,
+               *p = host +
+                    strspn(host, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-");
+    if (host == p || *host == '.' || p[-1] == '.')
+        return false;
+    if (*p == ':') {
+        char *end = NULL;
+        long port = strtol(p + 1, &end, 10);
+        if (port <= 0 || port > 65535)
+            return false;
+        p = end;
+    }
+    return *p == '/' && !strstr(p, "..") &&
+           strspn(p, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/") == strlen(p);
+}
+static const char *diagnostic_label(const char *code)
+{
+    static const struct { const char *code, *label; } reasons[] = {
+        {"ready", "可接收短信"}, {"initializing", "正在检测模组"}, {"modem_offline", "模组未应答"},
+        {"sim_unknown", "无法确认 SIM 身份"}, {"sim_absent", "未插入 SIM 卡"},
+        {"sim_pin", "SIM 需要在现场解锁 PIN"}, {"sim_puk", "SIM 需要在现场解锁 PUK"},
+        {"not_registered", "等待蜂窝网络注册"}, {"pdu_unavailable", "模组未进入 PDU 模式"},
+        {"rx_unverified", "尚未验证读槽或直接上报能力"}, {"slot_pending", "模组仍有来信待补读"},
+        {"storage_unavailable", "存储不可用或已转为只读"}, {"filesystem_low", "文件系统剩余空间不足"},
+        {"inbox_low", "完整来信缓存接近预算上限"}, {"fragment_low", "长短信分片区接近预算上限"},
+        {"slot_read_failed", "模组读槽失败"}, {"budget_full", "短信记录超过存储预算"},
+        {"index_full", "记录索引已满"}, {"compact_failed", "日志整理失败"},
+        {"filesystem_full", "文件系统空间已满"}, {"record_too_large", "本条记录超过单帧上限"},
+        {"write_failed", "来信写入失败"}, {"assembly_full", "长短信组装已满"},
+        {"receive_failed", "来信尚未完成落盘"}, {"token_rejected", "上报令牌无效，请核对设备和 Worker 配置"},
+        {"device_mismatch", "设备 ID 与 Worker 配置不一致"}, {"device_forbidden", "设备上报身份被拒绝"}, {"rate_limited", "云端限流，等待重试"},
+        {"content_conflict", "同一版本的短信内容存在冲突"}, {"stale_version", "云端已有更新的短信版本"},
+        {"invalid_receipt", "云端回执格式、版本或摘要不匹配"}, {"not_archived", "云端尚无该短信记录"},
+        {"cloud_storage", "云端数据库不可用"}, {"cloud_unconfigured", "Worker 缺少部署配置"},
+        {"endpoint_error", "上报地址不存在或发生跳转"}, {"server_error", "云端服务异常"},
+        {"request_rejected", "上报请求被拒绝"}, {"invalid_content", "上报内容未通过校验"},
+        {"ack_write_failed", "云端已应答，本地回执保存失败"}, {"local_memory", "设备内存不足"},
+        {"tls_failed", "TLS 握手或证书校验失败"}, {"dns_failed", "上报域名解析失败"},
+        {"network_timeout", "上报连接超时"}, {"connect_failed", "无法连接上报服务"}
+    };
+    for (size_t i = 0; i < sizeof(reasons) / sizeof(*reasons); i++)
+        if (!strcmp(code, reasons[i].code)) return reasons[i].label;
+    return code;
+}
+void web_status_diagnostics(cJSON *s)
+{
+    gw_modem_identity(s);
+    cloud_diagnostics(s);
+    setstr(s, "cloud_status", cloud_health());
+    setstr(s, "rx_description", diagnostic_label(strval(s, "rx_reason")));
+    setstr(s, "rx_slot_description", diagnostic_label(strval(s, "rx_slot_error")));
+    setstr(s, "cloud_error_description", diagnostic_label(strval(s, "cloud_last_error")));
+}
+static bool ap_request(httpd_req_t *r)
+{
+    struct sockaddr_storage s = {0};
+    socklen_t len = sizeof(s);
+    if (getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&s, &len))
+        return true;
+    if (s.ss_family == AF_INET)
+        return wifi_is_ap(((struct sockaddr_in *)&s)->sin_addr.s_addr);
+#if CONFIG_LWIP_IPV6
+    if (s.ss_family == AF_INET6) {
+        struct sockaddr_in6 *a = (void *)&s;
+        if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
+            uint32_t ip;
+            memcpy(&ip, a->sin6_addr.s6_addr + 12, 4);
+            return wifi_is_ap(ip);
+        }
+    }
+#endif
+    return true;
+}
+static esp_err_t full(httpd_req_t *r)
+{
+    if (!web_asset_url(asset))
+        return basic_page(r, false, NULL);
+    char origin[162];
+    snprintf(origin, sizeof(origin), "%s", asset);
+    char *slash = strchr(origin + 8, '/');
+    if (slash)
+        *slash = 0;
+    char policy[650];
+    snprintf(policy, sizeof(policy),
+             "default-src 'none'; script-src %s; style-src %s; connect-src 'self'; base-uri "
+             "'none'; form-action 'self'; frame-ancestors 'none'",
+             origin, origin);
+    httpd_resp_set_hdr(r, "Content-Security-Policy", policy);
+    char html[1700];
+    snprintf(
+        html, sizeof(html),
+        "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport "
+        "content='width=device-width,initial-scale=1'>"
+        "<title>短信网关</title><link rel=stylesheet href='%s%s' crossorigin=anonymous integrity='%s'>"
+        "<div id=app><h1>短信网关</h1><a href='/basic'>打开本机基础管理</a></div>"
+        "<script defer src='%s%s' crossorigin=anonymous integrity='%s'></script></html>",
+        asset, GW_UI_CSS_PATH, GW_UI_CSS_SRI, asset, GW_UI_JS_PATH, GW_UI_JS_SRI);
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(r, html);
+}
+static const char *reason(int n)
+{
+    switch (n) {
+    case 200:
+        return "200 OK";
+    case 202:
+        return "202 Accepted";
+    case 400:
+        return "400 Bad Request";
+    case 401:
+        return "401 Unauthorized";
+    case 403:
+        return "403 Forbidden";
+    case 404:
+        return "404 Not Found";
+    case 409:
+        return "409 Conflict";
+    case 413:
+        return "413 Content Too Large";
+    case 415:
+        return "415 Unsupported Media Type";
+    case 422:
+        return "422 Unprocessable Content";
+    case 429:
+        return "429 Too Many Requests";
+    case 507:
+        return "507 Insufficient Storage";
+    default:
+        return "503 Service Unavailable";
+    }
+}
+static const char *errcode(int n)
+{
+    switch (n) {
+    case 400:
+        return "INVALID_REQUEST";
+    case 401:
+        return "AUTH_REQUIRED";
+    case 403:
+        return "SCOPE_DENIED";
+    case 404:
+        return "NOT_FOUND";
+    case 409:
+        return "CONFLICT";
+    case 413:
+        return "BODY_TOO_LARGE";
+    case 415:
+        return "JSON_REQUIRED";
+    case 422:
+        return "INVALID_INPUT";
+    case 429:
+        return "RATE_LIMITED";
+    case 507:
+        return "STORAGE_FULL";
+    default:
+        return "UNAVAILABLE";
+    }
+}
+static const char *message(int n)
+{
+    switch (n) {
+    case 400:
+        return "请求字段或幂等键无效";
+    case 401:
+        return "请核对登录凭据";
+    case 403:
+        return "当前身份或配网接口无权执行此操作";
+    case 404:
+        return "记录或接口不存在";
+    case 409:
+        return "记录状态或请求内容冲突";
+    case 413:
+        return "请求正文超过上限";
+    case 415:
+        return "请使用 JSON 提交";
+    case 422:
+        return "请检查号码、字符、长度或配置值";
+    case 429:
+        return "已达到操作频率或发送限额";
+    case 507:
+        return "设备无法持久保存本次操作";
+    default:
+        return "设备暂时无法受理";
+    }
+}
+static const char *failure_operation(const char *path)
+{
+    // Never record raw URLs, query parameters, credentials or submitted form data.
+    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session", "/claim",
+        "/admin/keys", "/admin/settings", "/admin/password", "/admin/assets", "/settings/wifi",
+        "/setup", "/diagnostics", "/status"};
+    for (size_t i = 0; i < sizeof(groups) / sizeof(*groups); i++) {
+        size_t n = strlen(groups[i]);
+        if (!strncmp(path, groups[i], n) && strchr("/?", path[n])) return groups[i];
+    }
+    return "/other";
+}
+static void audit_failure(httpd_req_t *r, const char *path, int status, const char *reason)
+{
+    const char *owner = auth_machine(r);
+    if (!owner) owner = auth_session(r) ? "admin" : "anonymous";
+    bool persist = r->method != HTTP_GET && strcmp(owner, "anonymous") != 0;
+    mailbox_failure(request_id, owner, failure_operation(path), status, *reason ? reason : errcode(status), persist);
+}
+static esp_err_t json_response(httpd_req_t *r, int status, cJSON *o)
+{
+    if (!o)
+        o = cJSON_CreateObject();
+    if (status >= 400) {
+        const char *code = strval(o, "code");
+        audit_failure(r, !strncmp(r->uri, "/api/v1/", 8) ? r->uri + 7 : r->uri, status, code);
+        cJSON *e = cJSON_CreateObject();
+        setstr(e, "code", *code ? code : errcode(status));
+        setstr(e, "message", message(status));
+        cJSON_AddItemToObject(o, "error", e);
+        cJSON_DeleteItemFromObject(o, "code");
+    }
+    if (cJSON_IsObject(o)) {
+        setstr(o, "request_id", request_id);
+    }
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_status(r, reason(status));
+    if (status == 429 || status == 503)
+        httpd_resp_set_hdr(r, "Retry-After", "60");
+    httpd_resp_set_type(r, "application/json; charset=utf-8");
+    esp_err_t sent = httpd_resp_sendstr(r, body ? body : "{}");
+    free(body);
+    return sent;
+}
+static void query(httpd_req_t *r, const char *key, char *dest, size_t cap)
+{
+    char q[256];
+    dest[0] = 0;
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) == ESP_OK)
+        httpd_query_key_value(q, key, dest, cap);
+}
+static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, cJSON **out, bool form)
+{
+    bool get = method == HTTP_GET, post = method == HTTP_POST, del = method == HTTP_DELETE,
+         patch = method == HTTP_PATCH;
+    const char *csrf = auth_session(r);
+    char token[70] = "";
+    if (form)
+        snprintf(token, sizeof(token), "%s", strval(in, "csrf"));
+    else
+        httpd_req_get_hdr_value_str(r, "X-CSRF-Token", token, sizeof(token));
+    if (ap) {
+        if (get && !strcmp(p, "/setup")) {
+            *out = wifi_status();
+            setstr(*out, "csrf", ap_nonce);
+            return 200;
+        }
+        if (get && !strcmp(p, "/setup/networks")) {
+            *out = wifi_networks();
+            return 200;
+        }
+        if (post && !strcmp(p, "/setup/wifi") && fixed_equal(ap_nonce, token))
+            return wifi_trial(strval(in, "ssid"), strval(in, "password")) ? 202 : 422;
+        return 403;
+    }
+    if (get && !strcmp(p, "/session")) {
+        *out = cJSON_CreateObject();
+        setflag(*out, "claimed", auth_claimed());
+        setflag(*out, "authenticated", csrf != NULL);
+        if (csrf)
+            setstr(*out, "csrf", csrf);
+        return 200;
+    }
+    if (post && (!strcmp(p, "/session") || !strcmp(p, "/claim"))) {
+        if (auth_throttled())
+            return 429;
+        if (!strcmp(p, "/claim") && !auth_claim(strval(in, "code"), strval(in, "password")))
+            return 403;
+        return auth_login(r, strval(in, "password")) ? 200 : 401;
+    }
+    const char *machine = auth_machine(r);
+    if (!machine && !csrf)
+        return 401;
+    if (!get && !machine && !fixed_equal(csrf, token))
+        return 403;
+    const char *owner = machine ? machine : "admin";
+    if (post && !strcmp(p, "/outbox")) {
+        if (!form && (cJSON_GetArraySize(in) != 2 ||
+                      !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(in, "to")) ||
+                      !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(in, "text"))))
+            return 400;
+        char key[66] = "";
+        if (form)
+            snprintf(key, sizeof(key), "%s", strval(in, "key"));
+        else
+            httpd_req_get_hdr_value_str(r, "Idempotency-Key", key, sizeof(key));
+        records_lock();
+        int n = mailbox_enqueue(owner, key, in, out);
+        records_unlock();
+        if (n == 409) {
+            *out = cJSON_CreateObject();
+            setstr(*out, "code", "IDEMPOTENCY_CONFLICT");
+        }
+        if (n == 202) {
+            static char loc[80];
+            snprintf(loc, sizeof(loc), "/api/v1/outbox/%s", strval(*out, "id"));
+            httpd_resp_set_hdr(r, "Location", loc);
+        }
+        return n;
+    }
+    if (get && !strncmp(p, "/outbox/", 8)) {
+        records_lock();
+        int i = record_find(p + 8);
+        cJSON *o = record_kind(i) == GW_OUT ? record_get(i) : NULL;
+        if (o && (!machine || !strcmp(strval(o, "owner"), machine)) && (!flag(o, "deleted") || machine))
+            *out = mailbox_public(o, !machine, true);
+        cJSON_Delete(o);
+        records_unlock();
+        return *out ? 200 : 404;
+    }
+    if (machine)
+        return 403;
+    if (post && !strncmp(p, "/outbox/out_", 12) && strlen(p) == 51 && !strcmp(p + 44, "/cancel")) {
+        char id[37];
+        memcpy(id, p + 8, 36);
+        id[36] = 0;
+        return mailbox_cancel(id);
+    }
+    if (del && !strcmp(p, "/session")) {
+        auth_logout(r);
+        return 200;
+    }
+    if (get && !strcmp(p, "/diagnostics/audit")) {
+        *out = mailbox_audit_page();
+        return 200;
+    }
+    if (post && !strcmp(p, "/diagnostics/refresh")) {
+        static int64_t last = -10;
+        if (monotime() - last < 10)
+            return 429;
+        last = monotime();
+        gw_modem_refresh();
+        return 202;
+    }
+    if (get && !strcmp(p, "/status")) {
+        records_lock();
+        *out = mailbox_status();
+        records_unlock();
+        cJSON *net = wifi_status();
+        setflag(*out, "wifi_has_ip", flag(net, "wifi_has_ip"));
+        cJSON_AddItemToObject(*out, "network", net);
+        web_status_diagnostics(*out);
+        setnum(*out, "rx_errors", gw_modem_rx_errors());
+        setflag(*out, "modem_responding", gw_status_get().modem_responding);
+        setnum(*out, "largest_free_block",
+               heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        setnum(*out, "free_heap", esp_get_free_heap_size());
+        setnum(*out, "min_heap", esp_get_minimum_free_heap_size());
+        setnum(*out, "last_cloud_ack_at", cloud_last_ack());
+        setstr(*out, "firmware", "1.0.0");
+        setstr(*out, "ui_version", "0.1.0");
+        return 200;
+    }
+    if (get && (!strcmp(p, "/outbox") || !strcmp(p, "/inbox"))) {
+        bool inbox = p[1] == 'i';
+        char cursor[16], limit[8], filter[96], unread[8];
+        query(r, "cursor", cursor, sizeof(cursor));
+        query(r, "limit", limit, sizeof(limit));
+        query(r, inbox ? "from" : "status", filter, sizeof(filter));
+        query(r, "unread", unread, sizeof(unread));
+        int count = *limit ? atoi(limit) : 20;
+        if (count < 1 || count > 50)
+            return 422;
+        records_lock();
+        *out = mailbox_page(inbox ? GW_IN : GW_OUT, strtoul(cursor, NULL, 10), count, filter,
+                            !strcmp(unread, "true"));
+        records_unlock();
+        return 200;
+    }
+    if (!strncmp(p, "/inbox/", 7) || !strncmp(p, "/outbox/", 8)) {
+        bool inbox = p[1] == 'i';
+        const char *id = p + (inbox ? 7 : 8);
+        int status = 404;
+        records_lock();
+        int i = record_find(id);
+        if (record_kind(i) == (inbox ? GW_IN : GW_OUT)) {
+            if (get) {
+                cJSON *r = record_get(i);
+                if (r && !flag(r, "deleted")) {
+                    *out = mailbox_public(r, true, true);
+                    status = 200;
+                }
+                cJSON_Delete(r);
+            } else if (del ||
+                       (patch && inbox && (form || cJSON_IsBool(cJSON_GetObjectItem(in, "read")))))
+                status = mailbox_edit(id, del, flag(in, "read") || !strcmp(strval(in, "read"), "true"),
+                                      flag(in, "confirm") || !strcmp(strval(in, "confirm"), "yes"));
+        }
+        records_unlock();
+        return status;
+    }
+    if (post && !strcmp(p, "/sms/preview")) {
+        gw_pdus_t *d = calloc(1, sizeof(*d));
+        if (!d)
+            return 503;
+        const char *err = gw_encode("+12025550123", strval(in, "text"), 0, d);
+        *out = cJSON_CreateObject();
+        if (err)
+            setstr(*out, "code", err);
+        else {
+            setstr(*out, "encoding", d->gsm ? "GSM-7" : "UCS-2");
+            setnum(*out, "parts_total", d->count);
+        }
+        free(d);
+        return err ? 422 : 200;
+    }
+    if (get && !strcmp(p, "/settings/wifi")) {
+        *out = wifi_status();
+        return 200;
+    }
+    if (post && !strcmp(p, "/settings/wifi/test"))
+        return wifi_trial(strval(in, "ssid"), strval(in, "password")) ? 202 : 422;
+    if (get && !strcmp(p, "/admin/keys")) {
+        *out = auth_keys();
+        return 200;
+    }
+    if (post && !strcmp(p, "/admin/keys")) {
+        *out = auth_issue(strval(in, "owner"));
+        return *out ? 200 : 422;
+    }
+    if (del && !strncmp(p, "/admin/keys/", 12))
+        return auth_revoke(p + 12) ? 200 : 404;
+    if (post && !strcmp(p, "/admin/password"))
+        return auth_change(strval(in, "old"), strval(in, "password")) ? 200 : 403;
+    if (get && !strcmp(p, "/admin/settings")) {
+        int m, d;
+        mailbox_limits(&m, &d);
+        *out = cJSON_CreateObject();
+        setnum(*out, "minute", m);
+        setnum(*out, "day", d);
+        int cm, cd;
+        mailbox_client_limits(&cm, &cd);
+        setnum(*out, "client_minute", cm);
+        setnum(*out, "client_day", cd);
+        char zone[8];
+        int offset = gw_config_read("utc_offset", zone, sizeof(zone)) == ESP_OK ? atoi(zone) : 480;
+        setnum(*out, "utc_offset", offset);
+        setstr(*out, "asset_base_url", asset);
+        char *raw = gw_config_read_alloc("cloud_v1", 1024);
+        cJSON *cfg = raw ? cJSON_Parse(raw) : NULL;
+        setstr(*out, "history_url", strval(cfg, "history_url"));
+        cJSON_Delete(cfg);
+        free(raw);
+        return 200;
+    }
+    if (post && !strcmp(p, "/admin/assets/test")) {
+        const char *url = strval(in, "asset_base_url");
+        if (!web_asset_url(url))
+            return 422;
+        strcpy(candidate, url);
+        strcpy(test_session, csrf);
+        random_hex(test_id, 16);
+        test_exp = monotime() + 180;
+        *out = cJSON_CreateObject();
+        setstr(*out, "test_id", test_id);
+        setstr(*out, "js", GW_UI_JS_PATH);
+        setstr(*out, "js_sri", GW_UI_JS_SRI);
+        setstr(*out, "css", GW_UI_CSS_PATH);
+        setstr(*out, "css_sri", GW_UI_CSS_SRI);
+        return 200;
+    }
+    if (patch && !strcmp(p, "/admin/settings")) {
+        if (cJSON_HasObjectItem(in, "utc_offset")) {
+            int z = numval(in, "utc_offset");
+            if (!cJSON_IsNumber(cJSON_GetObjectItem(in, "utc_offset")) || z < -720 || z > 840 || z % 15)
+                return 422;
+            char v[8];
+            snprintf(v, sizeof(v), "%d", z);
+            return gw_config_write("utc_offset", v) == ESP_OK ? 200 : 507;
+        }
+        if (cJSON_HasObjectItem(in, "reset_assets") || cJSON_HasObjectItem(in, "test_id")) {
+            bool reset = flag(in, "reset_assets") || !strcmp(strval(in, "reset_assets"), "yes");
+            if (!reset && (!*test_id || test_exp <= monotime() || !fixed_equal(csrf, test_session) ||
+                           !fixed_equal(test_id, strval(in, "test_id"))))
+                return 403;
+            if (gw_config_write("asset_base_url", reset ? "" : candidate) != ESP_OK)
+                return 507;
+            strcpy(asset, reset ? "" : candidate);
+            test_id[0] = 0;
+            return 200;
+        }
+        int m = numval(in, "minute"), d = numval(in, "day");
+        if (form) {
+            m = atoi(strval(in, "minute"));
+            d = atoi(strval(in, "day"));
+        }
+        if (m < 1 || m > 100 || d < m || d > 10000)
+            return 422;
+        int cm, cd;
+        mailbox_client_limits(&cm, &cd);
+        if (cJSON_HasObjectItem(in, "client_minute"))
+            cm = numval(in, "client_minute");
+        if (cJSON_HasObjectItem(in, "client_day"))
+            cd = numval(in, "client_day");
+        if (cm < 1 || cm > 100 || cd < cm || cd > 10000)
+            return 422;
+        char buf[56];
+        snprintf(buf, sizeof(buf), "%d/%d/%d/%d", m, d, cm, cd);
+        return gw_config_write("limits", buf) == ESP_OK ? 200 : 507;
+    }
+    return 404;
+}
+// This page can contact exactly the candidate origin. Candidate JavaScript is
+// fetched as data with SRI, never attached to the document as a script.
+static esp_err_t verify_assets(httpd_req_t *r)
+{
+    const char *csrf = auth_session(r);
+    char requested[34];
+    query(r, "test", requested, sizeof(requested));
+    if (!csrf || !*test_id || monotime() >= test_exp || !fixed_equal(requested, test_id) ||
+        !fixed_equal(csrf, test_session))
+        return json_response(r, 403, NULL);
+    char origin[162], nonce[33], policy[512];
+    random_hex(nonce, 16);
+    snprintf(origin, sizeof(origin), "%s", candidate);
+    char *slash = strchr(origin + 8, '/');
+    if (slash)
+        *slash = 0;
+    snprintf(policy, sizeof(policy),
+             "default-src 'none'; script-src 'nonce-%s'; style-src 'unsafe-inline'; connect-src 'self' "
+             "%s; base-uri 'none'; frame-ancestors 'none'",
+             nonce, origin);
+    httpd_resp_set_hdr(r, "Content-Security-Policy", policy);
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    char *page = malloc(3600);
+    if (!page)
+        return json_response(r, 503, NULL);
+    int size = snprintf(
+        page, 3600,
+        "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport "
+        "content='width=device-width,initial-scale=1'>"
+        "<title>校验前端资源</title><style>body{font:16px/1.7 "
+        "system-ui;background:#edf2eb;color:#214233;padding:6vw}main{max-width:560px;margin:8vh "
+        "auto;background:white;padding:24px;border-radius:16px}a{color:#256744}</style>"
+        "<main><h1>校验前端资源</h1><p id=state role=status>正在核对脚本和样式的完整性…</p><p><a "
+        "href='/'>打开管理首页</a>　<a href='/basic?box=settings'>返回本机设置</a></p></main>"
+        "<script nonce='%s'>(async()=>{const s=document.querySelector('#state');try{for(const "
+        "[path,hash] of [['%s','%s'],['%s','%s']]){"
+        "const r=await "
+        "fetch('%s'+path,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',integrity:"
+        "hash,cache:'no-store',signal:AbortSignal.timeout(12000)});"
+        "if(!r.ok)throw Error();await r.arrayBuffer()}const r=await "
+        "fetch('/api/v1/admin/settings',{method:'PATCH',headers:{'Content-Type':'application/"
+        "json','X-CSRF-Token':'%s'},body:JSON.stringify({test_id:'%s'})});"
+        "if(!r.ok)throw "
+        "Error();s.textContent='校验通过，已保存新的资源地址。'}catch{s.textContent='"
+        "校验未完成，原设置已保留。请检查地址、跨域响应头、超时或文件版本。'}})()</script></html>",
+        nonce, GW_UI_JS_PATH, GW_UI_JS_SRI, GW_UI_CSS_PATH, GW_UI_CSS_SRI, candidate, csrf, test_id);
+    esp_err_t e = size > 0 && size < 3600 ? httpd_resp_send(r, page, size) : ESP_FAIL;
+    free(page);
+    return e;
+}
+static esp_err_t dispatch(httpd_req_t *r)
+{
+    strcpy(request_id, "req_");
+    random_hex(request_id + 4, 8);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
+    char path[140];
+    size_t n = strcspn(r->uri, "?");
+    if (n >= sizeof(path))
+        return json_response(r, 404, NULL);
+    memcpy(path, r->uri, n);
+    path[n] = 0;
+    bool ap = ap_request(r);
+    bool form = !strcmp(path, "/basic/action") && r->method == HTTP_POST;
+    if (r->method == HTTP_GET) {
+        if (!ap && !strcmp(path, "/assets/check"))
+            return verify_assets(r);
+        if (!strcmp(path, "/"))
+            return ap ? basic_page(r, true, NULL) : full(r);
+        if (!strcmp(path, "/setup") || (!ap && !strcmp(path, "/basic")))
+            return basic_page(r, ap, NULL);
+    }
+    if (!form && (strncmp(path, base, 7) || path[7] != '/'))
+        return json_response(r, 404, NULL);
+    if (r->content_len > 4096)
+        return json_response(r, 413, NULL);
+    cJSON *in = NULL, *out = NULL;
+    if (r->content_len) {
+        char type[80] = "";
+        httpd_req_get_hdr_value_str(r, "Content-Type", type, sizeof(type));
+        if (form ? strncmp(type, "application/x-www-form-urlencoded", 33)
+                 : strncmp(type, "application/json", 16))
+            return json_response(r, 415, NULL);
+        char *body = malloc(r->content_len + 1);
+        if (!body)
+            return json_response(r, 503, NULL);
+        size_t off = 0;
+        while (off < r->content_len) {
+            int got = httpd_req_recv(r, body + off, r->content_len - off);
+            if (got <= 0) {
+                free(body);
+                return ESP_FAIL;
+            }
+            off += got;
+        }
+        body[off] = 0;
+        if (!memchr(body, 0, off) && !strstr(body, "\\u0000"))
+            in = form ? basic_decode(body) : cJSON_ParseWithOpts(body, NULL, true);
+        free(body);
+        if (!cJSON_IsObject(in)) {
+            cJSON_Delete(in);
+            return json_response(r, 400, NULL);
+        }
+    } else
+        in = cJSON_CreateObject();
+    const char *p = form ? strval(in, "action") : path + 7;
+    int method = r->method;
+    if (form) {
+        const char *op = strval(in, "method");
+        method = !strcmp(op, "DELETE") ? HTTP_DELETE : !strcmp(op, "PATCH") ? HTTP_PATCH : HTTP_POST;
+        char origin[160], host[120], expected[150];
+        if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK ||
+            httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) {
+            cJSON_Delete(in);
+            return json_response(r, 403, NULL);
+        }
+        snprintf(expected, sizeof(expected), "https://%s", host);
+        if (strcmp(expected, origin)) {
+            cJSON_Delete(in);
+            return json_response(r, 403, NULL);
+        }
+    }
+    int code = route(r, ap, p, method, in, &out, form);
+    if (!ap && method != HTTP_GET && code < 300 && strcmp(p, "/sms/preview") &&
+        strcmp(p, "/diagnostics/refresh")) {
+        const char *client = auth_machine(r);
+        char target[86];
+        if (!strcmp(p, "/outbox") && *strval(out, "id"))
+            snprintf(target, sizeof(target), "/outbox/%s", strval(out, "id"));
+        else
+            snprintf(target, sizeof(target), "%s", p);
+        mailbox_audit(request_id, client ? client : "admin", target, code);
+    }
+    if (form) {
+        if (code >= 400) audit_failure(r, p, code, strval(out, "code"));
+        if (code < 300) {
+            if (!strcmp(p, "/sms/preview")) {
+                esp_err_t e = basic_confirm(r, in, out);
+                cJSON_Delete(in);
+                cJSON_Delete(out);
+                return e;
+            }
+            if (!strcmp(p, "/admin/keys") && *strval(out, "token")) {
+                char once[160];
+                snprintf(once, sizeof(once), "业务 Key 仅显示一次，请复制保存：%s",
+                         strval(out, "token"));
+                cJSON_Delete(in);
+                cJSON_Delete(out);
+                return basic_page(r, false, once);
+            }
+            static char loc[130];
+            const char *dest = ap ? "/setup" : "/basic";
+            if (!strcmp(p, "/admin/assets/test")) {
+                snprintf(loc, sizeof(loc), "/assets/check?test=%s", test_id);
+                dest = loc;
+            } else if (!strcmp(p, "/outbox") && out) {
+                snprintf(loc, sizeof(loc), "/basic?box=outbox&id=%s", strval(out, "id"));
+                dest = loc;
+            } else if (!strcmp(p, "/setup/wifi") || !strcmp(p, "/settings/wifi/test"))
+                dest = ap ? "/setup?trial=1" : "/basic?box=settings";
+            httpd_resp_set_status(r, "303 See Other");
+            httpd_resp_set_hdr(r, "Location", dest);
+            cJSON_Delete(in);
+            cJSON_Delete(out);
+            return httpd_resp_sendstr(r, "");
+        }
+        char notice[120];
+        snprintf(notice, sizeof(notice), "操作未完成 · %s",
+                 out && *strval(out, "code") ? strval(out, "code") : errcode(code));
+        httpd_resp_set_status(r, reason(code));
+        cJSON_Delete(in);
+        cJSON_Delete(out);
+        return basic_page(r, ap, notice);
+    }
+    cJSON_Delete(in);
+    return json_response(r, code, out);
+}
+esp_err_t gw_web_start(const char *cert, const char *key)
+{
+    if (!cert || !key || !*cert || !*key)
+        return ESP_ERR_INVALID_ARG;
+    httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
+    cfg.httpd.stack_size = 10240;
+    cfg.httpd.max_open_sockets = 2;
+    cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.httpd.lru_purge_enable = true;
+    cfg.servercert = (const uint8_t *)cert;
+    cfg.servercert_len = strlen(cert) + 1;
+    cfg.prvtkey_pem = (const uint8_t *)key;
+    cfg.prvtkey_len = strlen(key) + 1;
+    httpd_handle_t server = NULL;
+    esp_err_t err = httpd_ssl_start(&server, &cfg);
+    if (err != ESP_OK)
+        return err;
+    const int methods[] = {HTTP_GET, HTTP_POST, HTTP_PATCH, HTTP_DELETE};
+    for (size_t i = 0; i < 4; i++) {
+        httpd_uri_t h = {.uri = "/*", .method = methods[i], .handler = dispatch};
+        if ((err = httpd_register_uri_handler(server, &h)) != ESP_OK) {
+            httpd_ssl_stop(server);
+            break;
+        }
+    }
+    return err;
+}

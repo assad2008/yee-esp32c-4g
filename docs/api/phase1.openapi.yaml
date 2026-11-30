@@ -1,0 +1,748 @@
+openapi: 3.1.0
+info:
+  title: 4gwifi 一期关键接口
+  version: 1.0.0
+  description: 设备管理与发件使用板上 HTTPS，设备上报和云端历史使用独立业务域。管理员写操作携带 X-CSRF-Token。
+paths:
+  /api/v1/status:
+    get:
+      operationId: getDeviceStatus
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 管理员可见。容量单位为字节，文件系统无法测量时省略总量和剩余量。rx_blocked_slots 最多跟踪 32 个待补读槽。cloud_error_at 是本次启动最近失败的 Unix 秒，cloud_retry_in 是下次尝试前剩余秒数。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sms_rx_ready: {type: boolean}
+                  rx_mode: {type: string}
+                  rx_reason: {type: string}
+                  rx_description: {type: string}
+                  rx_slot_error: {type: string}
+                  cloud_status: {type: string}
+                  cloud_last_error: {type: string}
+                  cloud_error_message_id: {type: string}
+                  rx_blocked_slots: {type: integer}
+                  rx_direct_lost: {type: integer}
+                  cloud_error_at: {type: integer}
+                  cloud_last_http: {type: integer}
+                  cloud_retry_in: {type: integer}
+                  storage_total_bytes: {type: integer}
+                  storage_free_bytes: {type: integer}
+                  inbox_complete_bytes: {type: integer}
+                  inbox_budget: {type: integer}
+                  fragment_bytes: {type: integer}
+                  fragment_budget: {type: integer}
+                  outbox_bytes: {type: integer}
+                  outbox_budget: {type: integer}
+                  record_slots_free: {type: integer}
+        '401':
+          description: 需要管理员会话
+  /api/v1/outbox:
+    post:
+      operationId: enqueueSms
+      security:
+      - adminSession: []
+      - deviceKey: []
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - to
+              - text
+              properties:
+                to:
+                  type: string
+                text:
+                  type: string
+      responses:
+        '202':
+          description: 已在本机持久受理
+        '200':
+          description: 同键同内容重放，返回原任务
+        '409':
+          description: 同键内容冲突
+        '503':
+          description: SIM 或队列暂不可用
+        '507':
+          description: 持久化空间不足
+    get:
+      summary: 按持久化创建序号倒序分页
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: integer
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          type: string
+  /api/v1/outbox/{id}:
+    get:
+      operationId: getOwnSmsJob
+      security:
+      - adminSession: []
+      - deviceKey: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          pattern: ^out_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: 本调用方的任务及分片结果
+        '404':
+          description: 找不到任务或不属于本调用方
+    delete:
+      summary: 删除单条记录；结果不明的发件需要 confirm
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 已删除
+        '404':
+          description: 记录不存在
+        '409':
+          description: 进行中的任务或待核实
+        '507':
+          description: 持久化失败
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirm:
+                  type: boolean
+  /device/v1/inbox:
+    post:
+      operationId: archiveInbox
+      security:
+      - ingestToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncomingMessage'
+      responses:
+        '200':
+          description: 返回 stored、stale 或 deleted 回执
+        '401':
+          description: 设备凭据无效
+        '409':
+          description: 相同内容版本产生不同摘要
+        '422':
+          description: 字段不满足同步协议
+  /device/v1/inbox/state:
+    post:
+      operationId: changeInboxState
+      security:
+      - ingestToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                required:
+                - message_id
+                - action
+                properties:
+                  message_id:
+                    $ref: '#/components/schemas/MessageId'
+                  action:
+                    const: delete
+              - type: object
+                required:
+                - message_id
+                - action
+                - read
+                - base_state_version
+                properties:
+                  message_id:
+                    $ref: '#/components/schemas/MessageId'
+                  action:
+                    const: read
+                  read:
+                    type: boolean
+                  base_state_version:
+                    type: integer
+                    minimum: 0
+              - type: object
+                required:
+                - message_id
+                - action
+                properties:
+                  message_id:
+                    $ref: '#/components/schemas/MessageId'
+                  action:
+                    const: get
+      responses:
+        '200':
+          description: 返回当前读状态或删除标记
+        '409':
+          description: 状态并发冲突或正文尚未归档
+  /api/v1/setup:
+    get:
+      summary: 热点接口，取得试连状态和配网令牌
+      security: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+  /api/v1/setup/networks:
+    get:
+      summary: 热点接口，扫描附近网络
+      security: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+  /api/v1/setup/wifi:
+    post:
+      summary: 热点接口，使用配网令牌开始最长 60 秒的异步试连
+      security: []
+      responses:
+        '202':
+          description: 已开始试连
+        '403':
+          description: 令牌无效
+        '422':
+          description: 凭据长度无效或已有试连
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ssid:
+                  type: string
+                password:
+                  type: string
+      parameters:
+      - in: header
+        name: X-CSRF-Token
+        required: true
+        schema:
+          type: string
+  /api/v1/claim:
+    post:
+      summary: 使用现场认领码创建管理员并建立会话
+      security: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                password:
+                  type: string
+  /api/v1/session:
+    get:
+      summary: 读取认领状态、会话和 CSRF 令牌
+      security: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+    post:
+      summary: 管理员登录，建立限时 Secure HttpOnly 会话
+      security: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+    delete:
+      summary: 销毁当前会话
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/inbox:
+    get:
+      summary: 按持久化创建序号倒序分页
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: integer
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      - in: query
+        name: unread
+        schema:
+          type: boolean
+      - in: query
+        name: from
+        schema:
+          type: string
+  /api/v1/inbox/{id}:
+    delete:
+      summary: 删除单条记录；结果不明的发件需要 confirm
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 已删除
+        '404':
+          description: 记录不存在
+        '409':
+          description: 进行中的任务或待核实
+        '507':
+          description: 持久化失败
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+    get:
+      summary: 读取本机短信正文和分片信息
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      summary: 变更已读状态
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                read:
+                  type: boolean
+  /api/v1/sms/preview:
+    post:
+      summary: 使用发件 PDU 编码器计算段数
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type: string
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/settings/wifi:
+    get:
+      summary: 查询已配置网络、试连结果和局域网地址
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+  /api/v1/settings/wifi/test:
+    post:
+      summary: 试连成功并取得 DHCP 地址后保存
+      security:
+      - adminSession: []
+      responses:
+        '202':
+          description: 已开始
+        '422':
+          description: 凭据无效或正在试连
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ssid:
+                  type: string
+                password:
+                  type: string
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/keys:
+    get:
+      summary: 列出调用方标识与 Key ID
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+    post:
+      summary: 为逻辑调用方签发 Key，密钥只返回一次
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                owner:
+                  type: string
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/keys/{id}:
+    delete:
+      summary: 撤销业务 Key
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/settings:
+    get:
+      summary: 读取限额、UTC 偏移和前端配置
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+    patch:
+      summary: 保存限额、显示时区，或完成资源切换
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                minute:
+                  type: integer
+                day:
+                  type: integer
+                client_minute:
+                  type: integer
+                client_day:
+                  type: integer
+                utc_offset:
+                  type: integer
+                test_id:
+                  type: string
+                reset_assets:
+                  type: boolean
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/assets/test:
+    post:
+      summary: 返回当前会话的限时测试编号以及两项资源和固定摘要
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                asset_base_url:
+                  type: string
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/password:
+    post:
+      summary: 核对当前密码，更改后撤销管理会话
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                old:
+                  type: string
+                password:
+                  type: string
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/diagnostics/audit:
+    get:
+      summary: 最多 24 条持久化操作（含已认证的写请求失败），以及本次启动最近 12 条临时失败记录
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 操作成功
+        '403':
+          description: 凭据或权限不符
+  /api/v1/diagnostics/refresh:
+    post:
+      summary: 安排一次预定义模组探测
+      security:
+      - adminSession: []
+      responses:
+        '202':
+          description: 已安排
+        '429':
+          description: 十秒后重试
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/outbox/{id}/cancel:
+    post:
+      summary: 管理员放弃等待中的任务并保留原始回执
+      security: [{adminSession: []}]
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已停止等待}
+        '409': {description: 任务已提交或处于提交窗口}
+components:
+  schemas:
+    MessageId:
+      type: string
+      pattern: ^[0-9a-f]{32}$
+    IncomingMessage:
+      type: object
+      required:
+      - message_id
+      - content_version
+      - sender
+      - body
+      - received_at
+      - time_source
+      - assembly_state
+      - parts_total
+      - parts_received
+      properties:
+        message_id:
+          $ref: '#/components/schemas/MessageId'
+        content_version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        sender:
+          type: string
+          minLength: 1
+          description: UTF-8 最多 96 字节
+        body:
+          type: string
+          description: UTF-8 最多 60000 字节
+        received_at:
+          type:
+          - string
+          - 'null'
+          description: UTC 整秒或无可信时间时为 null
+        carrier_at:
+          type: [string, 'null']
+          format: date-time
+          description: 可选，短信中心时间（UTC 整秒）。received_at 独立记录设备入库时间，旧记录保持原义。
+        time_source:
+          enum:
+          - unknown
+          - modem
+          - device
+          - ntp
+        assembly_state:
+          enum:
+          - incomplete
+          - complete
+        parts_total:
+          type: integer
+          minimum: 1
+          maximum: 255
+        parts_received:
+          type: integer
+          minimum: 1
+          maximum: 255
+  securitySchemes:
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: gw_session
+    deviceKey:
+      type: http
+      scheme: bearer
+    ingestToken:
+      type: http
+      scheme: bearer

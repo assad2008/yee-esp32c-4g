@@ -1,0 +1,70 @@
+# 设备配网与现场恢复
+
+准备 ESP32-C3 / ML307A 开发板、可传数据的 USB 线、Windows 电脑和 2.4 GHz 个人 Wi-Fi。配网和网页登录可以先于插 SIM 完成。以下以 COM8 为例，在设备管理器中核对实际端口。运行 USB 工具时先关闭串口监视器。
+
+## 1. 首次安装固件
+
+若设备已经运行本项目固件，直接进入第 2 步。全新安装会改写开发板分区。请在能访问实物的 ESP-IDF PowerShell 中先保存原厂整片镜像，并将备份留在本机。
+
+```powershell
+$backup = Join-Path $env:USERPROFILE ('4gwifi-factory-{0}.bin' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+if (Test-Path -LiteralPath $backup) { throw '备份文件已经存在' }
+python -m esptool --port COM8 read-flash 0 0x400000 $backup
+if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $backup).Length -ne 4194304) { throw '备份未完成' }
+Get-FileHash -Algorithm SHA256 -LiteralPath $backup
+```
+
+如需保留原厂来信，应在原程序内另行导出核对。按 README 构建固件后，在 `firmware` 目录运行 `idf.py -p COM8 flash`。每次烧写使用同一版本构建目录中的启动程序、分区表与应用。
+
+短信数据分区位于 `0x350000`，长度 `0xA0000`。首次安装遇到“存储只读或不可用”时，先确认备份、分区地址和该区域的原有内容。仅在确认放弃该区域全部旧数据后，才可在现场用 `python -m esptool --port COM8 erase-region 0x350000 0xA0000` 清除该区域，然后重启设备。正常重配 Wi-Fi 和找回管理员均不需要这一步。
+
+## 2. 通过 USB 初始化设备证书
+
+在项目根目录执行。每台设备使用独立的新文件名。若路由器会为板卡保留固定地址，可如示例预先加入该 IP。使用动态地址时可以省略 `--ip`，优先用工具输出的 `.local` 域名访问。
+
+```powershell
+python -m pip install -r tools/requirements.txt
+python tools/provision.py --port COM8 info
+python tools/provision.py --port COM8 tls --ca .\gateway-01-ca.cer --ip 192.168.1.60
+```
+
+工具读取本板主机名，生成一张设备证书，经 USB 写入并重启。证书覆盖本板 `4gwifi-xxxx.local`、热点 IP `192.168.4.1` 和显式传入的局域网 IP。运行 `tls` 会轮换证书，CA 文件已存在时会停止。以后常规配网只需运行 `setup` 或 `wifi`。
+
+在将要管理设备的电脑和手机上安装该板的 CA **公钥证书**。Windows 可为当前用户运行以下命令。Android 在系统的“安装 CA 证书”入口选择该文件，iOS 安装描述文件后在“关于本机 → 证书信任设置”启用该根证书的完全信任。环境限制安装 CA 时，可先用第 4 节的 USB 方法配网，再从已信任该证书的管理电脑进入网页。
+
+```powershell
+certutil -user -addstore Root .\gateway-01-ca.cer
+```
+
+## 3. 手机热点配网
+
+1. 在电脑上运行 `python tools/provision.py --port COM8 setup`。串口输出本次的 `SSID`、随机 `PASS` 和配网网址。未认领时还会打印 `4GWIFI CLAIM` 一次性认领码。保留认领码供第 5 步使用。
+2. 手机上打开 Wi-Fi 设置，连接刚显示的 `4gwifi-xxxx`，输入本次随机口令。如果系统提示该热点没有互联网，选择保持连接。
+3. 在已信任设备 CA 的浏览器手动打开 **https://192.168.4.1/setup**。点击“扫描附近网络”，点名称输入框选择目标，也可以直接输入隐藏网络的 SSID。按路由器实际大小写填写。
+4. 输入路由器 Wi-Fi 密码，点击“试连并保存”。开放网络可留空，受保护网络的口令为 8～63 字节。设备取得候选网络的 DHCP 地址后保存，成功后约 8 秒关闭热点。如果超时，设备在 60 秒后回退原网络。首次配网失败时可在热点剩余开放时间内重试。
+5. 将手机切回目标 Wi-Fi，打开工具显示的 **https://4gwifi-xxxx.local/**。首次填入 USB 认领码并设置 10～128 字节的管理员密码。完成认领后可以进入收件箱、写短信或打开系统设置。
+
+热点最长开放 10 分钟。期间热点连接仅能操作配网。普通路由器掉线时设备退避重连；要重新打开热点，再从 USB 执行 `setup`。如浏览器停留在试连页面，可稍后刷新。热点自动关闭后应切回目标 Wi-Fi 查看管理页。
+
+## 4. 不切换手机热点，直接用 USB 配网
+
+```powershell
+python tools/provision.py --port COM8 wifi
+```
+
+按提示输入 Wi-Fi 名称和密码。密码输入时不回显，工具通过 USB 提交，等待设备给出 `connected` 和局域网 IP，或 `rolled_back`。这种方式和手机热点共用试连、超时与保存逻辑。随后运行 `setup` 取得首次认领码，或在串口监视器查看开机时的认领输出。
+
+## 5. 日常更换网络和恢复
+
+| 情况 | 操作 |
+| --- | --- |
+| 可以登录原网络 | “系统设置 → Wi-Fi 网络”填写候选网络并试连。切换成功后让手机加入新网络，继续使用板卡域名。 |
+| 找不到热点 | 现场 USB 重新执行 `setup`，以最新输出的口令为准。普通断网不会自行打开热点。 |
+| 域名无法访问 | 确认手机与开发板在同一局域网、路由器允许客户端互访。在路由器 DHCP 租约或 USB 日志查 IP。直接使用 IP 访问时，该 IP 需要在设备证书 SAN 中。 |
+| 地址正确但提示证书异常 | 核对是否为当前这台板的 CA、主机名、IP 及客户端时间。证书轮换后管理终端需要信任新 CA。 |
+| CDN 无法访问 | 打开设备同源 `/basic`。仍可收发、查结果、更换 Wi-Fi，也可恢复本机界面或校验新 CDN。 |
+| 忘记管理员密码 | 现场运行 `python tools/provision.py --port COM8 recover-admin`，按提示输入串口名确认。重启后运行 `setup` 领取新认领码。短信和 Wi-Fi 配置保留，原管理会话失效。 |
+| Wi-Fi 已连，短信仍不能发送 | 到“设备诊断”查看 SIM、蜂窝注册、PDU 和存储状态。首次上板需用已开通短信的 SIM 做双向收发验证。 |
+| 可现场收发，云端持续积压 | 查看云配置、设备校时、DNS 和上报域证书。恢复外网后设备自动补传。 |
+
+USB 调试口是本机维护入口，可配置证书、进入配网或恢复管理员。部署时应控制设备及调试口的物理访问。
