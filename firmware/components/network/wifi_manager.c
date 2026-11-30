@@ -1,6 +1,7 @@
 #include "wifi_manager.h"
 #include "config_store.h"
 #include "esp_event.h"
+#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
@@ -21,25 +22,59 @@ static credentials_t saved, candidate;
 static QueueHandle_t commands;
 static SemaphoreHandle_t mutex;
 static esp_netif_t *station, *hotspot;
-static int64_t ap_until, trial_until, retry_at;
-static unsigned backoff;
+static int64_t ap_until, trial_until, retry_at, disconnect_until;
+static unsigned backoff = 1;
 static char hostname[32], last_result[32] = "idle";
-static bool ap_on, online, await_disconnect, associated;
-enum { OPEN = 1, TRIAL, UP, DOWN, ASSOCIATED };
+static bool ap_on, online, connecting;
+static const char *TAG = "gateway_wifi";
+enum { OPEN = 1, TRIAL, UP, DOWN, LOST_IP, ASSOCIATED };
 static bool connected_to(const char *name)
 {
     wifi_ap_record_t ap;
     return esp_wifi_sta_get_ap_info(&ap) == ESP_OK && !strncmp((char *)ap.ssid, name, 32);
 }
-static bool connect_wifi(const credentials_t *c)
+static void schedule_retry(int64_t now)
 {
+    retry_at = now + backoff;
+    backoff = backoff < 16 ? backoff * 2 + 1 : 32;
+}
+static void connect_wifi(const credentials_t *c, int64_t now)
+{
+    retry_at = 0;
     if (!*c->ssid)
-        return false;
+        return;
     wifi_config_t w = {0};
     memcpy(w.sta.ssid, c->ssid, strlen(c->ssid));
     memcpy(w.sta.password, c->pass, strlen(c->pass));
     w.sta.threshold.authmode = *c->pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    return esp_wifi_set_config(WIFI_IF_STA, &w) == ESP_OK && esp_wifi_connect() == ESP_OK;
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &w);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot apply station configuration: %s", esp_err_to_name(err));
+        schedule_retry(now);
+        return;
+    }
+    err = esp_wifi_connect();
+    if (err == ESP_OK) {
+        connecting = true;
+    } else {
+        ESP_LOGW(TAG, "Cannot start station connection: %s", esp_err_to_name(err));
+        schedule_retry(now);
+    }
+}
+static void switch_wifi(const credentials_t *c, int64_t now)
+{
+    if (disconnect_until)
+        return;
+
+    wifi_ap_record_t current;
+    if (connecting || esp_wifi_sta_get_ap_info(&current) == ESP_OK) {
+        esp_err_t err = esp_wifi_disconnect();
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "Cannot stop the current station connection: %s", esp_err_to_name(err));
+        disconnect_until = now + 2;
+        return;
+    }
+    connect_wifi(c, now);
 }
 static void open_ap(void)
 {
@@ -64,13 +99,22 @@ static void close_ap(void)
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     int e = 0;
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
-        e = UP;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED)
-        e = ASSOCIATED;
-    if ((base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ||
-        (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP))
-        e = DOWN;
+    if (base == IP_EVENT) {
+        if (id == IP_EVENT_STA_GOT_IP && data && ((ip_event_got_ip_t *)data)->esp_netif == station)
+            e = UP;
+        else if (id == IP_EVENT_STA_LOST_IP)
+            e = LOST_IP;
+    } else if (base == WIFI_EVENT) {
+        if (id == WIFI_EVENT_STA_CONNECTED) {
+            ESP_LOGI(TAG, "Associated with access point, waiting for IPv4");
+            e = ASSOCIATED;
+        } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            const wifi_event_sta_disconnected_t *disconnected = data;
+            if (disconnected)
+                ESP_LOGI(TAG, "Station disconnected, reason=%u", (unsigned)disconnected->reason);
+            e = DOWN;
+        }
+    }
     if (e)
         xQueueSend(commands, &e, 0);
 }
@@ -89,7 +133,7 @@ static void network_task(void *unused)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
     if (*saved.ssid)
-        connect_wifi(&saved);
+        connect_wifi(&saved, monotime());
     else
         open_ap();
     xSemaphoreGive(mutex);
@@ -104,33 +148,36 @@ static void network_task(void *unused)
             trial_until = now + 60;
             online = false;
             retry_at = 0;
+            backoff = 1;
             strcpy(last_result, "testing");
-            associated = false;
-            wifi_ap_record_t old;
-            await_disconnect =
-                esp_wifi_sta_get_ap_info(&old) == ESP_OK && esp_wifi_disconnect() == ESP_OK;
-            if (!await_disconnect) {
-                esp_wifi_disconnect();
-                connect_wifi(&candidate);
-            }
+            switch_wifi(&candidate, now);
         }
+        const credentials_t *target = trial_until ? &candidate : &saved;
         if (e == DOWN) {
             online = false;
-            associated = false;
-            if (await_disconnect) {
-                await_disconnect = false;
-                connect_wifi(&candidate);
+            connecting = false;
+            if (disconnect_until) {
+                disconnect_until = 0;
+                connect_wifi(target, now);
+            } else if (!retry_at && *target->ssid) {
+                schedule_retry(now);
             }
-            if (!retry_at)
-                retry_at = now + 1;
         }
-        if (e == ASSOCIATED && !await_disconnect)
-            associated = connected_to(trial_until ? candidate.ssid : saved.ssid);
-        if (e == UP && associated && !await_disconnect) {
+        if (e == ASSOCIATED && !disconnect_until && connected_to(target->ssid)) {
+            connecting = false;
+            retry_at = 0;
+        }
+        if (e == LOST_IP) {
+            esp_netif_ip_info_t ip = {0};
+            if (esp_netif_get_ip_info(station, &ip) == ESP_OK && !ip.ip.addr)
+                online = false;
+        }
+        if (e == UP && !disconnect_until) {
             esp_netif_ip_info_t ip = {0};
             if (esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr &&
-                connected_to(trial_until ? candidate.ssid : saved.ssid)) {
+                connected_to(target->ssid)) {
                 online = true;
+                connecting = false;
                 retry_at = 0;
                 backoff = 1;
                 printf("\n4GWIFI LAN https://%s.local/ IP=" IPSTR "\n", hostname, IP2STR(&ip.ip));
@@ -149,19 +196,25 @@ static void network_task(void *unused)
             }
         }
         if (trial_until && now >= trial_until) {
-            if (strcmp(last_result, "save_failed"))
+            if (strcmp(last_result, "save_failed")) {
+                ESP_LOGW(TAG, "Trial timed out: %s", connected_to(candidate.ssid)
+                             ? "associated without a usable IPv4 address" : "not associated with the requested AP");
                 strcpy(last_result, "rolled_back");
+            }
             trial_until = 0;
             online = false;
-            associated = false;
-            await_disconnect = false;
-            esp_wifi_disconnect();
-            connect_wifi(&saved);
-            retry_at = now + 3;
-        } else if (retry_at && now >= retry_at && !online && !await_disconnect) {
-            esp_wifi_connect();
-            backoff = backoff < 16 ? backoff * 2 + 1 : 32;
-            retry_at = now + backoff;
+            retry_at = 0;
+            backoff = 1;
+            switch_wifi(&saved, now);
+        } else if (disconnect_until && now >= disconnect_until) {
+            // Canceling a connection before association may not produce a disconnect event.
+            disconnect_until = 0;
+            connecting = false;
+            switch_wifi(target, now);
+        } else if (retry_at && now >= retry_at && !online && !connecting && !disconnect_until) {
+            retry_at = 0;
+            if (!connected_to(target->ssid))
+                connect_wifi(target, now);
         }
         if (ap_on && now >= ap_until)
             close_ap();
