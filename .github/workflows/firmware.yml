@@ -1,0 +1,24 @@
+name: Build ESP32-C3 firmware
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/firmware.yml
+      - firmware/**
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and merge flash image
+        run: |
+          docker run --rm -v "$PWD:/project" -w /project/firmware espressif/idf:v5.5.4 bash -ec 'idf.py build && idf.py merge-bin && cd build && test -s merged-binary.bin && sha256sum merged-binary.bin > SHA256SUMS'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 4gwifi-esp32c3
+          path: |
+            firmware/build/merged-binary.bin
+            firmware/build/SHA256SUMS
+          if-no-files-found: error
