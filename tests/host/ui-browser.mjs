@@ -91,6 +91,7 @@ try {
     url: "http://127.0.0.1:" + server.address().port,
   });
   await until("document.querySelector('.metrics')");
+  assert.equal(await evaluate("location.pathname + location.hash"), "/home");
   assert.match(await evaluate("document.body.innerText"), /短信通道已就绪/);
   for (const width of [1440, 390, 320]) {
     await call("Emulation.setDeviceMetricsOverride", {
@@ -125,9 +126,19 @@ try {
   await until("document.querySelector('dialog[open]')");
   await click("dialog [value=yes]");
   await until(
-    "location.hash.startsWith('#outbox/out_') && document.body.innerText.includes('中文联调')",
+    "location.pathname.startsWith('/outbox/out_') && document.body.innerText.includes('中文联调')",
   );
-  await click('a[href="#settings"]');
+  const detailPath = await evaluate("location.pathname");
+  await evaluate("window.beforeReload = true");
+  await call("Page.reload");
+  await until("!window.beforeReload && document.body.innerText.includes('中文联调')");
+  await click('a[href="/settings"]');
+  await until("document.querySelector('#issue')");
+  assert.equal(await evaluate("location.pathname + location.hash"), "/settings");
+  await evaluate("history.back()");
+  await until("document.querySelector('.mailbox-detail')");
+  assert.equal(await evaluate("location.pathname"), detailPath);
+  await evaluate("history.forward()");
   await until("document.querySelector('#issue')");
   await evaluate("document.querySelector('[name=owner]').value='tester'");
   await click("#issue button");

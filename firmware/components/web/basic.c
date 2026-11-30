@@ -129,26 +129,44 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
     chunk(r, "<article><h1>");
     chunk(r, ap ? "设备配网" : "更换 Wi-Fi");
     chunk(r, "</h1><p>");
-    if (!strcmp(trial, "rolled_back"))
-        chunk(r, "试连超时，已回退。请核对 Wi-Fi 名称和密码。");
+    if (!strcmp(trial, "rolled_back")) {
+        int reason = numval(s, "trial_reason");
+        if (!strcmp(strval(s, "trial_stage"), "dhcp"))
+            chunk(r, "已关联路由器，但未取得 IPv4 地址。请检查路由器 DHCP。");
+        else if (reason == 2 || reason == 4)
+            chunk(r, reason == 2 ? "认证阶段超时或被路由器断开（reason=2）。"
+                                 : "关联阶段超时或被路由器断开（reason=4）。");
+        else {
+            char detail[96];
+            snprintf(detail, sizeof(detail), "未能连接目标 Wi-Fi（reason=%d）。", reason);
+            chunk(r, detail);
+        }
+        chunk(r, " 原 Wi-Fi 设置已保留，可以重新试连。");
+    } else if (!strcmp(trial, "save_failed"))
+        chunk(r, "已取得地址，但保存配置失败，原 Wi-Fi 设置已保留。");
+    else if (!strcmp(trial, "radio_failed"))
+        chunk(r, "无线接口未能切换到试连模式，请重试。");
     else if (!strcmp(trial, "testing") || !strcmp(trial, "starting"))
         chunk(r, "正在试连，最长 60 秒。请稍后刷新本页查看结果。");
     else if (!strcmp(trial, "connected"))
         chunk(r, "已保存。请将手机切回同一 Wi-Fi，再打开管理地址。");
     else
         chunk(r, "选择设备要连接的 2.4 GHz 网络，也可以手动输入隐藏网络的名称。");
-    chunk(r, "</p><p>管理地址 <strong>https://");
-    escaped(r, strval(s, "hostname"));
-    chunk(r, ".local/</strong><br>局域网 IP · ");
-    escaped(r, strval(s, "ip"));
     chunk(r, "</p>");
+    if (flag(s, "wifi_has_ip")) {
+        const char *ip = strval(s, "ip");
+        chunk(r, "<p>局域网管理地址 <strong>http://");
+        escaped(r, ip);
+        chunk(r, "/</strong></p>");
+    }
     form(r, ap ? "/setup/wifi" : "/settings/wifi/test", "POST", csrf);
     chunk(r, "<label>Wi-Fi 名称<input name=ssid maxlength=32 list=nets required "
              "autocomplete=off></label><datalist id=nets>");
     char scan[4];
     q(r, "scan", scan, sizeof(scan));
+    bool scanning = false;
     if (*scan) {
-        cJSON *a = wifi_networks(), *item = NULL;
+        cJSON *a = wifi_networks(&scanning), *item = NULL;
         cJSON_ArrayForEach(item, a)
         {
             chunk(r, "<option value='");
@@ -159,7 +177,8 @@ static void views_wifi(httpd_req_t *r, bool ap, const char *csrf)
     }
     chunk(r, "</datalist><a href='");
     chunk(r, ap ? "/setup?scan=1" : "/basic?box=settings&amp;scan=1");
-    chunk(r, "'>扫描附近网络</a><label>Wi-Fi 密码<input name=password type=password maxlength=63 "
+    chunk(r, scanning ? "'>扫描中，刷新查看结果</a>" : "'>扫描附近网络</a>");
+    chunk(r, "<label>Wi-Fi 密码<input name=password type=password maxlength=63 "
              "autocomplete=new-password placeholder='开放网络可留空'></label>");
     save(r, "试连并保存");
     chunk(r, "<p><a href='");
@@ -252,7 +271,7 @@ static void compose(httpd_req_t *r, const char *csrf, const char *to)
     save(r, "预览分段");
     chunk(r, "</article>");
 }
-esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview)
+esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview, const char *csrf)
 {
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     chunk(r, "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport "
@@ -267,7 +286,7 @@ esp_err_t basic_confirm(httpd_req_t *r, const cJSON *in, const cJSON *preview)
     chunk(r, "</p><pre>");
     escaped(r, strval(in, "text"));
     chunk(r, "</pre>");
-    form(r, "/outbox", "POST", auth_session(r));
+    form(r, "/outbox", "POST", csrf);
     hidden(r, "key", strval(in, "key"));
     hidden(r, "to", strval(in, "to"));
     hidden(r, "text", strval(in, "text"));
@@ -390,16 +409,12 @@ esp_err_t basic_page(httpd_req_t *r, bool ap, const char *notice)
     if (ap)
         views_wifi(r, true, csrf);
     else if (!csrf) {
-        bool claimed = auth_claimed();
-        chunk(r, "<article><h1>");
-        chunk(r, claimed ? "管理员登录" : "认领设备");
-        chunk(r, "</h1>");
-        form(r, claimed ? "/session" : "/claim", "POST", NULL);
-        if (!claimed)
-            chunk(r, "<label>USB 串口认领码<input name=code required autocomplete=off></label>");
-        chunk(r, "<label>管理员密码<input name=password type=password required minlength=10 "
-                 "maxlength=128></label>");
-        save(r, claimed ? "登录" : "创建管理员");
+        chunk(r, "<article><h1>管理员登录</h1>");
+        form(r, "/session", "POST", NULL);
+        chunk(r, "<label>用户名<input name=username value=admin readonly autocomplete=username></label>"
+                 "<label>管理员密码<input name=password type=password required maxlength=128 "
+                 "autocomplete=current-password></label>");
+        save(r, "登录");
         chunk(r, "</article>");
     } else {
         chunk(r, "<nav><a href='/basic'>概览</a><a href='?box=inbox'>收件箱</a><a "

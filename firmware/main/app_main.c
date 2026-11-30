@@ -14,7 +14,6 @@
 #include "wifi_manager.h"
 #include <stdio.h>
 #include <string.h>
-extern void gw_print_claim(void);
 static bool configure_cloud(cJSON *o)
 {
     const char *url = strval(o, "url"), *id = strval(o, "device_id"), *token = strval(o, "token"),
@@ -38,16 +37,17 @@ static void console_line(char *line)
         cJSON_Delete(s);
     } else if (!strncmp(line, "wifi ", 5)) {
         cJSON *o = cJSON_Parse(line + 5);
-        bool ok = o && wifi_trial(strval(o, "ssid"), strval(o, "password"));
+        bool ok = o && wifi_trial_usb(strval(o, "ssid"), strval(o, "password"));
         cJSON_Delete(o);
         printf("\nGW WIFI %s\n", ok ? "STARTED" : "INVALID");
     } else if (!strcmp(line, "wifi-status")) {
         cJSON *s = wifi_status();
-        printf("\nGW TRIAL %s %s\n", strval(s, "trial"), strval(s, "ip"));
+        printf("\nGW TRIAL %s %s %s %d\n", strval(s, "trial"), strval(s, "ip"),
+               strval(s, "trial_stage"), numval(s, "trial_reason"));
         cJSON_Delete(s);
     } else if (!strcmp(line, "setup")) {
-        wifi_open_setup();
-        gw_print_claim();
+        if (!wifi_open_setup())
+            printf("\nGW SETUP ERROR BUSY\n");
     } else if (!strcmp(line, "recover-admin CONFIRM")) {
         if (gw_web_reset_usb()) {
             printf("\nGW RECOVERY OK\n");
@@ -123,6 +123,9 @@ void app_main(void)
         ESP_LOGE("gateway", "Modem unavailable");
     if (usb_ready)
         xTaskCreate(console_task, "gw_usb", 5120, NULL, 4, NULL);
+    esp_err_t http = gw_web_start_http();
+    if (http != ESP_OK)
+        ESP_LOGE("gateway", "Cannot start LAN HTTP: %s", esp_err_to_name(http));
     char *raw = gw_config_read_alloc("tls_pair", 3950);
     cJSON *tls = raw ? cJSON_Parse(raw) : NULL;
     free(raw);
@@ -130,7 +133,10 @@ void app_main(void)
     cert = tls ? strdup(strval(tls, "cert")) : gw_config_read_alloc("tls_cert", 8192);
     key = tls ? strdup(strval(tls, "key")) : gw_config_read_alloc("tls_key", 8192);
     cJSON_Delete(tls);
-    if (gw_web_start(cert, key) != ESP_OK)
-        ESP_LOGW("gateway", "Install the device TLS identity over USB");
+    if (cert && *cert && key && *key) {
+        esp_err_t https = gw_web_start_https(cert, key);
+        if (https != ESP_OK)
+            ESP_LOGW("gateway", "Cannot start HTTPS: %s", esp_err_to_name(https));
+    }
     cloud_start();
 }

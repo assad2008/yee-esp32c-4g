@@ -43,7 +43,7 @@ def create_identity(host, addresses):
                                        serialization.NoEncryption()).decode()}
 
 
-def exchange(port, line, prefix, timeout=12):
+def exchange(port, line, prefix, timeout=12, on_line=None):
     port.write((line + "\n").encode())
     port.flush()
     until = time.monotonic() + timeout
@@ -51,7 +51,38 @@ def exchange(port, line, prefix, timeout=12):
         result = port.readline().decode("utf-8", "replace").strip()
         if result.startswith(prefix):
             return result[len(prefix):].strip()
+        if result and on_line is not None:
+            on_line(result)
     raise RuntimeError("设备未应答，请确认已安装本项目固件，并关闭占用串口的监视器。")
+
+
+def print_wifi_log(line):
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+    if re.match(r"^[EWIDV] \(\d+\) (?:wifi|esp_netif_handlers|gateway_wifi):", clean):
+        print(clean, flush=True)
+
+
+def wifi_result(state):
+    fields = state.split()
+    if len(fields) < 2:
+        return None
+    result, address = fields[:2]
+    if result == "connected" and address != "0.0.0.0":
+        return f"已连接并保存。管理地址 http://{address}/home"
+    if result == "setup_stop_failed" or result == "radio_failed":
+        raise RuntimeError("无线接口切换失败，请重新执行配网。")
+    if result == "save_failed":
+        raise RuntimeError("已取得地址，但板卡保存 Wi-Fi 配置失败。")
+    if result == "rolled_back":
+        stage, reason = fields[2:4] if len(fields) >= 4 else ("", "")
+        detail = {"2": "认证阶段超时或被路由器断开", "4": "关联阶段超时或被路由器断开",
+                  "201": "没有找到目标 Wi-Fi"}.get(reason, "未能连上目标 Wi-Fi")
+        if stage == "dhcp":
+            detail = "已关联路由器，但 DHCP 未返回 IPv4 地址"
+        elif reason and reason != "0":
+            detail += f"（reason={reason}）"
+        raise RuntimeError(detail + "。原 Wi-Fi 设置已保留。")
+    return None
 
 
 def main():
@@ -63,7 +94,8 @@ def main():
     tls.add_argument("--ca", type=Path, required=True, help="新建 CA 公钥证书文件")
     for name in ["info", "setup", "recover-admin"]:
         sub.add_parser(name)
-    sub.add_parser("wifi", help="通过 USB 输入 Wi-Fi，无需连接配网热点")
+    wifi = sub.add_parser("wifi", help="通过 USB 输入 Wi-Fi，无需连接配网热点")
+    wifi.add_argument("--verbose", action="store_true", help="同时显示设备 Wi-Fi 和 DHCP 日志")
     sub.add_parser("cloud", help="从环境变量读取云端配置")
     args = parser.parse_args()
     import serial
@@ -81,13 +113,15 @@ def main():
         elif args.action == "wifi":
             from getpass import getpass
             candidate = {"ssid": input("2.4 GHz Wi-Fi 名称："), "password": getpass("Wi-Fi 密码（开放网络留空）：")}
-            if exchange(port, "wifi " + json.dumps(candidate), "GW WIFI ") != "STARTED":
+            on_line = print_wifi_log if args.verbose else None
+            if exchange(port, "wifi " + json.dumps(candidate), "GW WIFI ", on_line=on_line) != "STARTED":
                 raise RuntimeError("试连未开始，请检查凭据长度或等待正在进行的试连")
             for _ in range(34):
                 time.sleep(2)
-                state = exchange(port, "wifi-status", "GW TRIAL ")
-                if state.startswith(("connected ", "rolled_back ", "save_failed ")):
-                    print(state)
+                state = exchange(port, "wifi-status", "GW TRIAL ", on_line=on_line)
+                result = wifi_result(state)
+                if result:
+                    print(result)
                     return
             raise RuntimeError("尚未得到试连结果，运行 setup 或查看 USB 日志")
         elif args.action == "cloud":
@@ -98,16 +132,23 @@ def main():
         elif args.action == "info":
             print(exchange(port, "info", "GW HOST "))
         elif args.action == "recover-admin":
-            if input("输入设备串口名确认撤销管理员会话并重新认领：") == args.port:
+            if input("输入设备串口名确认恢复管理员初始密码并撤销会话：") == args.port:
                 print(exchange(port, "recover-admin CONFIRM", "GW RECOVERY "))
         else:
             port.write(b"setup\n")
             until = time.monotonic() + 12
             while time.monotonic() < until:
                 line = port.readline().decode("utf-8", "replace").strip()
-                if "4GWIFI SETUP " in line or "4GWIFI CLAIM " in line:
+                if line.startswith("4GWIFI SETUP "):
                     print(line)
+                    return
+                if line.startswith("GW SETUP ERROR "):
+                    raise RuntimeError("配网热点启动失败：" + line.removeprefix("GW SETUP ERROR "))
+            raise RuntimeError("未收到热点启动结果，请检查串口和板卡日志。")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (RuntimeError, OSError) as error:
+        raise SystemExit(str(error))

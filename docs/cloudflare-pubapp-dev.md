@@ -154,7 +154,7 @@ Invoke-RestMethod @upload
 
 ## 6. 板端接入云同步
 
-本项目固件完成构建、烧录、配网和认领后，在连接设备的 Windows 电脑上执行。COM8 换成实际串口，先关闭串口监视器。设备需取得时间以校验云端 HTTPS 证书。项目已有的固件构建及实物验证状态见 `docs/verification.md`，首次板端设置见 `docs/provisioning.md`。
+本项目固件完成构建、烧录、配网并登录后，在连接设备的 Windows 电脑上执行。COM8 换成实际串口，先关闭串口监视器。设备需取得时间以校验云端 HTTPS 证书。项目已有的固件构建及实物验证状态见 `docs/verification.md`，首次板端设置见 `docs/provisioning.md`。
 
 ```powershell
 Set-Location $project

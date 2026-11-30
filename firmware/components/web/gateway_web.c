@@ -5,6 +5,9 @@
 #include "esp_heap_caps.h"
 #include "esp_https_server.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "mailbox.h"
 #include "modem_probe.h"
@@ -19,6 +22,9 @@ static char asset[161], candidate[161], test_id[33], test_session[33];
 static int64_t test_exp;
 static char ap_nonce[33], request_id[21];
 static const char *base = "/api/v1";
+static httpd_handle_t http_server;
+static SemaphoreHandle_t web_lock;
+bool web_is_http(httpd_req_t *r) { return r->handle == http_server; }
 void gw_web_auth_init(void)
 {
     auth_init();
@@ -84,30 +90,99 @@ void web_status_diagnostics(cJSON *s)
     setstr(s, "rx_slot_description", diagnostic_label(strval(s, "rx_slot_error")));
     setstr(s, "cloud_error_description", diagnostic_label(strval(s, "cloud_last_error")));
 }
-static bool ap_request(httpd_req_t *r)
+static uint32_t socket_ipv4(const struct sockaddr_storage *s)
 {
-    struct sockaddr_storage s = {0};
-    socklen_t len = sizeof(s);
-    if (getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&s, &len))
-        return true;
-    if (s.ss_family == AF_INET)
-        return wifi_is_ap(((struct sockaddr_in *)&s)->sin_addr.s_addr);
+    if (s->ss_family == AF_INET)
+        return ((const struct sockaddr_in *)s)->sin_addr.s_addr;
 #if CONFIG_LWIP_IPV6
-    if (s.ss_family == AF_INET6) {
-        struct sockaddr_in6 *a = (void *)&s;
+    if (s->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)s;
         if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
             uint32_t ip;
             memcpy(&ip, a->sin6_addr.s6_addr + 12, 4);
-            return wifi_is_ap(ip);
+            return ip;
         }
     }
 #endif
-    return true;
+    return 0;
+}
+static uint32_t local_ipv4(httpd_req_t *r)
+{
+    struct sockaddr_storage addr = {0};
+    socklen_t len = sizeof(addr);
+    return getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&addr, &len) ? 0 : socket_ipv4(&addr);
+}
+static bool form_origin_allowed(httpd_req_t *r, bool http)
+{
+    char origin[268], host[260];
+    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK)
+        return false;
+
+    const char *authority;
+    if (!strncmp(origin, "https://", 8))
+        authority = origin + 8;
+    else if (http && !strncmp(origin, "http://", 7))
+        authority = origin + 7;
+    else
+        return false;
+    if (!*authority)
+        return false;
+
+    // With TLS termination, the browser origin can differ from the upstream Host.
+    if (http && httpd_req_get_hdr_value_len(r, "Sec-Fetch-Site")) {
+        char site[16];
+        return httpd_req_get_hdr_value_str(r, "Sec-Fetch-Site", site, sizeof(site)) == ESP_OK &&
+               !strcmp(site, "same-origin");
+    }
+    if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) == ESP_OK &&
+        !strcmp(authority, host))
+        return true;
+    return http && httpd_req_get_hdr_value_str(r, "X-Forwarded-Host", host, sizeof(host)) == ESP_OK &&
+           !strcmp(authority, host);
+}
+extern const char gw_desktop_css[];
+extern const char gw_desktop_js[];
+
+static esp_err_t desktop_asset(httpd_req_t *r, const char *mime, const char *content)
+{
+    httpd_resp_set_type(r, mime);
+    return httpd_resp_sendstr(r, content);
+}
+static bool desktop_path(const char *path)
+{
+    static const char *const pages[] = {"/home", "/inbox", "/compose", "/outbox",
+                                        "/settings", "/diagnostics"};
+    for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
+        if (!strcmp(path, pages[i]))
+            return true;
+    }
+
+    const char *id;
+    if (!strncmp(path, "/inbox/", sizeof("/inbox/") - 1))
+        id = path + sizeof("/inbox/") - 1;
+    else if (!strncmp(path, "/outbox/out_", sizeof("/outbox/out_") - 1))
+        id = path + sizeof("/outbox/out_") - 1;
+    else
+        return false;
+    return strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32;
+}
+static esp_err_t desktop_page(httpd_req_t *r)
+{
+    httpd_resp_set_hdr(r, "Content-Security-Policy",
+                       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                       "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(
+        r, "<!doctype html><html lang=zh-CN><head><meta charset=utf-8><meta name=viewport "
+           "content='width=device-width,initial-scale=1'><title>短信网关</title>"
+           "<link rel=stylesheet href='/ui/app.css'><script defer src='/ui/app.js'></script></head>"
+           "<body><div id=app><main class=main><h1>短信网关</h1>"
+           "<p><a href='/basic'>打开本机基础管理</a></p></main></div></body></html>");
 }
 static esp_err_t full(httpd_req_t *r)
 {
-    if (!web_asset_url(asset))
-        return basic_page(r, false, NULL);
+    if (web_is_http(r) || !web_asset_url(asset))
+        return desktop_page(r);
     char origin[162];
     snprintf(origin, sizeof(origin), "%s", asset);
     char *slash = strchr(origin + 8, '/');
@@ -219,7 +294,7 @@ static const char *message(int n)
 static const char *failure_operation(const char *path)
 {
     // Never record raw URLs, query parameters, credentials or submitted form data.
-    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session", "/claim",
+    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session",
         "/admin/keys", "/admin/settings", "/admin/password", "/admin/assets", "/settings/wifi",
         "/setup", "/diagnostics", "/status"};
     for (size_t i = 0; i < sizeof(groups) / sizeof(*groups); i++) {
@@ -285,8 +360,13 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
             return 200;
         }
         if (get && !strcmp(p, "/setup/networks")) {
-            *out = wifi_networks();
-            return 200;
+            bool scanning;
+            *out = wifi_networks(&scanning);
+            if (!*out)
+                return 503;
+            if (scanning)
+                httpd_resp_set_hdr(r, "Retry-After", "2");
+            return scanning ? 202 : 200;
         }
         if (post && !strcmp(p, "/setup/wifi") && fixed_equal(ap_nonce, token))
             return wifi_trial(strval(in, "ssid"), strval(in, "password")) ? 202 : 422;
@@ -294,18 +374,16 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
     }
     if (get && !strcmp(p, "/session")) {
         *out = cJSON_CreateObject();
-        setflag(*out, "claimed", auth_claimed());
+        setflag(*out, "claimed", true);
         setflag(*out, "authenticated", csrf != NULL);
         if (csrf)
             setstr(*out, "csrf", csrf);
         return 200;
     }
-    if (post && (!strcmp(p, "/session") || !strcmp(p, "/claim"))) {
+    if (post && !strcmp(p, "/session")) {
         if (auth_throttled())
             return 429;
-        if (!strcmp(p, "/claim") && !auth_claim(strval(in, "code"), strval(in, "password")))
-            return 403;
-        return auth_login(r, strval(in, "password")) ? 200 : 401;
+        return auth_login(r, strval(in, "username"), strval(in, "password")) ? 200 : 401;
     }
     const char *machine = auth_machine(r);
     if (!machine && !csrf)
@@ -589,12 +667,12 @@ static esp_err_t verify_assets(httpd_req_t *r)
     free(page);
     return e;
 }
-static esp_err_t dispatch(httpd_req_t *r)
+static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
 {
     strcpy(request_id, "req_");
     random_hex(request_id + 4, 8);
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(r, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(r, "Referrer-Policy", "same-origin");
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
     char path[140];
@@ -603,18 +681,25 @@ static esp_err_t dispatch(httpd_req_t *r)
         return json_response(r, 404, NULL);
     memcpy(path, r->uri, n);
     path[n] = 0;
-    bool ap = ap_request(r);
     bool form = !strcmp(path, "/basic/action") && r->method == HTTP_POST;
     if (r->method == HTTP_GET) {
+        if (!ap && !strcmp(path, "/ui/app.css"))
+            return desktop_asset(r, "text/css; charset=utf-8", gw_desktop_css);
+        if (!ap && !strcmp(path, "/ui/app.js"))
+            return desktop_asset(r, "text/javascript; charset=utf-8", gw_desktop_js);
         if (!ap && !strcmp(path, "/assets/check"))
             return verify_assets(r);
         if (!strcmp(path, "/"))
             return ap ? basic_page(r, true, NULL) : full(r);
+        if (!ap && desktop_path(path))
+            return full(r);
         if (!strcmp(path, "/setup") || (!ap && !strcmp(path, "/basic")))
             return basic_page(r, ap, NULL);
     }
     if (!form && (strncmp(path, base, 7) || path[7] != '/'))
         return json_response(r, 404, NULL);
+    if (form && !form_origin_allowed(r, http))
+        return json_response(r, 403, NULL);
     if (r->content_len > 4096)
         return json_response(r, 413, NULL);
     cJSON *in = NULL, *out = NULL;
@@ -624,22 +709,10 @@ static esp_err_t dispatch(httpd_req_t *r)
         if (form ? strncmp(type, "application/x-www-form-urlencoded", 33)
                  : strncmp(type, "application/json", 16))
             return json_response(r, 415, NULL);
-        char *body = malloc(r->content_len + 1);
         if (!body)
             return json_response(r, 503, NULL);
-        size_t off = 0;
-        while (off < r->content_len) {
-            int got = httpd_req_recv(r, body + off, r->content_len - off);
-            if (got <= 0) {
-                free(body);
-                return ESP_FAIL;
-            }
-            off += got;
-        }
-        body[off] = 0;
-        if (!memchr(body, 0, off) && !strstr(body, "\\u0000"))
+        if (!memchr(body, 0, r->content_len) && !strstr(body, "\\u0000"))
             in = form ? basic_decode(body) : cJSON_ParseWithOpts(body, NULL, true);
-        free(body);
         if (!cJSON_IsObject(in)) {
             cJSON_Delete(in);
             return json_response(r, 400, NULL);
@@ -651,17 +724,6 @@ static esp_err_t dispatch(httpd_req_t *r)
     if (form) {
         const char *op = strval(in, "method");
         method = !strcmp(op, "DELETE") ? HTTP_DELETE : !strcmp(op, "PATCH") ? HTTP_PATCH : HTTP_POST;
-        char origin[160], host[120], expected[150];
-        if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK ||
-            httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) {
-            cJSON_Delete(in);
-            return json_response(r, 403, NULL);
-        }
-        snprintf(expected, sizeof(expected), "https://%s", host);
-        if (strcmp(expected, origin)) {
-            cJSON_Delete(in);
-            return json_response(r, 403, NULL);
-        }
     }
     int code = route(r, ap, p, method, in, &out, form);
     if (!ap && method != HTTP_GET && code < 300 && strcmp(p, "/sms/preview") &&
@@ -679,7 +741,8 @@ static esp_err_t dispatch(httpd_req_t *r)
         if (code >= 400) audit_failure(r, p, code, strval(out, "code"));
         if (code < 300) {
             if (!strcmp(p, "/sms/preview")) {
-                esp_err_t e = basic_confirm(r, in, out);
+                const char *csrf = auth_session(r);
+                esp_err_t e = basic_confirm(r, in, out, csrf);
                 cJSON_Delete(in);
                 cJSON_Delete(out);
                 return e;
@@ -719,13 +782,88 @@ static esp_err_t dispatch(httpd_req_t *r)
     cJSON_Delete(in);
     return json_response(r, code, out);
 }
-esp_err_t gw_web_start(const char *cert, const char *key)
+static esp_err_t handle_request(httpd_req_t *r)
+{
+    uint32_t local = local_ipv4(r);
+    bool http = web_is_http(r);
+    bool ap = wifi_is_ap(local);
+    if (!ap && !wifi_is_station_address(local)) {
+        httpd_resp_set_status(r, "403 Forbidden");
+        return httpd_resp_sendstr(r, "Forbidden");
+    }
+
+    char *body = NULL;
+    if (r->content_len && r->content_len <= 4096) {
+        body = malloc(r->content_len + 1);
+        if (body) {
+            size_t offset = 0;
+            int64_t deadline = monotime() + 6;
+            while (offset < r->content_len) {
+                int got = httpd_req_recv(r, body + offset, r->content_len - offset);
+                if (got <= 0 || monotime() >= deadline) {
+                    free(body);
+                    return ESP_FAIL;
+                }
+                offset += got;
+            }
+            body[offset] = 0;
+        }
+    }
+
+    // Both listeners share the session store, settings and response buffers.
+    if (xSemaphoreTake(web_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        free(body);
+        httpd_resp_set_status(r, "503 Service Unavailable");
+        return httpd_resp_sendstr(r, "Busy");
+    }
+    esp_err_t err = dispatch(r, ap, http, body);
+    xSemaphoreGive(web_lock);
+    free(body);
+    return err;
+}
+static esp_err_t register_routes(httpd_handle_t server)
+{
+    const int methods[] = {HTTP_GET, HTTP_POST, HTTP_PATCH, HTTP_DELETE};
+    for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++) {
+        httpd_uri_t h = {.uri = "/*", .method = methods[i], .handler = handle_request};
+        esp_err_t err = httpd_register_uri_handler(server, &h);
+        if (err != ESP_OK)
+            return err;
+    }
+    return ESP_OK;
+}
+esp_err_t gw_web_start_http(void)
+{
+    web_lock = xSemaphoreCreateMutex();
+    if (!web_lock)
+        return ESP_ERR_NO_MEM;
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.ctrl_port = 32769;
+    cfg.stack_size = 10240;
+    cfg.max_open_sockets = 4;
+    cfg.recv_wait_timeout = 2;
+    cfg.send_wait_timeout = 2;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.lru_purge_enable = true;
+    esp_err_t err = httpd_start(&http_server, &cfg);
+    if (err == ESP_OK && (err = register_routes(http_server)) != ESP_OK) {
+        httpd_stop(http_server);
+        http_server = NULL;
+    }
+    return err;
+}
+esp_err_t gw_web_start_https(const char *cert, const char *key)
 {
     if (!cert || !key || !*cert || !*key)
         return ESP_ERR_INVALID_ARG;
+    if (!web_lock)
+        return ESP_ERR_NO_MEM;
     httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
     cfg.httpd.stack_size = 10240;
     cfg.httpd.max_open_sockets = 2;
+    cfg.httpd.recv_wait_timeout = 2;
+    cfg.httpd.send_wait_timeout = 2;
     cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
     cfg.httpd.lru_purge_enable = true;
     cfg.servercert = (const uint8_t *)cert;
@@ -734,15 +872,7 @@ esp_err_t gw_web_start(const char *cert, const char *key)
     cfg.prvtkey_len = strlen(key) + 1;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_ssl_start(&server, &cfg);
-    if (err != ESP_OK)
-        return err;
-    const int methods[] = {HTTP_GET, HTTP_POST, HTTP_PATCH, HTTP_DELETE};
-    for (size_t i = 0; i < 4; i++) {
-        httpd_uri_t h = {.uri = "/*", .method = methods[i], .handler = dispatch};
-        if ((err = httpd_register_uri_handler(server, &h)) != ESP_OK) {
-            httpd_ssl_stop(server);
-            break;
-        }
-    }
+    if (err == ESP_OK && (err = register_routes(server)) != ESP_OK)
+        httpd_ssl_stop(server);
     return err;
 }

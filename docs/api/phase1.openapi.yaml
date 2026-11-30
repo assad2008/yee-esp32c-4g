@@ -234,11 +234,13 @@ paths:
           description: 凭据或权限不符
   /api/v1/setup/networks:
     get:
-      summary: 热点接口，扫描附近网络
+      summary: 热点接口，启动后台扫描并读取已缓存的网络列表
       security: []
       responses:
         '200':
-          description: 操作成功
+          description: 返回网络列表
+        '202':
+          description: 扫描进行中，返回当前缓存，按 Retry-After 间隔重试
         '403':
           description: 凭据或权限不符
   /api/v1/setup/wifi:
@@ -269,29 +271,9 @@ paths:
         required: true
         schema:
           type: string
-  /api/v1/claim:
-    post:
-      summary: 使用现场认领码创建管理员并建立会话
-      security: []
-      responses:
-        '200':
-          description: 操作成功
-        '403':
-          description: 凭据或权限不符
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                code:
-                  type: string
-                password:
-                  type: string
   /api/v1/session:
     get:
-      summary: 读取认领状态、会话和 CSRF 令牌
+      summary: 读取会话状态和 CSRF 令牌
       security: []
       responses:
         '200':
@@ -299,20 +281,26 @@ paths:
         '403':
           description: 凭据或权限不符
     post:
-      summary: 管理员登录，建立限时 Secure HttpOnly 会话
+      summary: 管理员登录并建立限时 HttpOnly 会话，HTTPS 会话带 Secure 属性
       security: []
       responses:
         '200':
           description: 操作成功
-        '403':
-          description: 凭据或权限不符
+        '401':
+          description: 用户名或密码错误
+        '429':
+          description: 尝试次数过多
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [username, password]
               properties:
+                username:
+                  type: string
+                  enum: [admin]
                 password:
                   type: string
     delete:

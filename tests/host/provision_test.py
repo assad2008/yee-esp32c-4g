@@ -10,6 +10,24 @@ provision = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provision)
 
 
+class WifiResultTest(unittest.TestCase):
+    def test_report_only_confirmed_address(self):
+        self.assertIsNone(provision.wifi_result("testing 0.0.0.0 joining 4"))
+        self.assertIsNone(provision.wifi_result("connected 0.0.0.0 online 0"))
+        self.assertIn("http://192.168.10.58/home", provision.wifi_result("connected 192.168.10.58 online 0"))
+
+    def test_connection_stage_and_old_firmware(self):
+        for status, message in [("joining 2", "认证"), ("joining 4", "关联"), ("joining 201", "没有找到"),
+                                ("dhcp 0", "DHCP"), ("", "未能连上")]:
+            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, message):
+                provision.wifi_result("rolled_back 0.0.0.0 " + status)
+
+    def test_storage_and_radio_errors(self):
+        for status, message in [("save_failed", "保存"), ("setup_stop_failed", "切换"), ("radio_failed", "切换")]:
+            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, message):
+                provision.wifi_result(status + " 0.0.0.0")
+
+
 class CertificateTest(unittest.TestCase):
     def test_usb_bundle_and_trust(self):
         der, pair = provision.create_identity("4gwifi-abcd.local", ["192.168.4.1", "192.168.1.60"])

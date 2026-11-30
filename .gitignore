@@ -10,4 +10,6 @@
 /deploy/tunnel/config.yml
 /factory-esp32c3-*.bin
 /.env
+/.certs/
 __pycache__/
+/4gwifi-esp32c3/

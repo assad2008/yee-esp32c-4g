@@ -11,6 +11,7 @@
     unread: false,
     filter: "",
     items: [],
+    mailbox: "",
     cursor: null,
     draft: { to: "", text: "", key: "" },
     timer: 0,
@@ -32,7 +33,7 @@
   };
   const icon = (k) =>
     `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[k]}"/></svg>`;
-  const brand = `<div class="brand"><span class="mark">${icon("radio")}</span><span>短信网关<small>4GWIFI GATEWAY</small></span></div>`;
+  const brand = `<div class="brand"><span class="mark">${icon("radio")}</span><span>短信网关</span></div>`;
   const esc = (v) =>
     String(v ?? "").replace(
       /[&<>"']/g,
@@ -108,6 +109,24 @@
         ["settings", "settings"],
         ["diagnostics", "chip"],
       ];
+  const detailIds = { inbox: /^[0-9a-f]{32}$/, outbox: /^out_[0-9a-f]{32}$/ };
+  function readRoute(path) {
+    const [page, id, ...rest] = path.slice(1).split("/");
+    if (rest.length || !navs.some(([route]) => page === route)) return null;
+    if (id !== undefined && !detailIds[page]?.test(id)) return null;
+    return { page, id };
+  }
+  function onNavigation() {
+    if (historyOnly || app.csrf) {
+      render();
+      window.scrollTo(0, 0);
+    }
+  }
+  function navigate(path) {
+    if (location.pathname === path && !location.search && !location.hash) return;
+    history.pushState(null, "", path);
+    onNavigation();
+  }
   const word = (s) => words[s] || s || "—";
   const tag = (s, cls = "") =>
     `<span class="tag ${cls}"><i class="dot"></i>${esc(s)}</span>`;
@@ -169,7 +188,7 @@
     if (!r.ok) {
       if (r.status === 401 && !historyOnly && app.csrf) {
         app.csrf = "";
-        login(true);
+        login();
       }
       throw Error(
         errors[v.error?.code] || `请求失败（${v.error?.code || r.status}）`,
@@ -177,24 +196,48 @@
     }
     return v;
   }
-  function login(claimed) {
+  function login() {
     app.page = "login";
+    app.mailbox = "";
     app.ticket++;
-    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>${claimed ? "管理员登录" : "认领这台网关"}</h1><p>${claimed ? "登录以管理本机短信与网络。" : "从设备 USB 串口读取认领码，设置管理员密码。"}</p><form id="login" data-claimed="${claimed}">${claimed ? "" : field("code", "一次性认领码", "text", "required autocomplete=off")}${field("password", claimed ? "管理员密码" : "设置管理员密码", "password", `required minlength=10 maxlength=128 autocomplete=${claimed ? "current-password" : "new-password"}`)}${submit(claimed ? "登录" : "认领并登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
+    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>管理员登录</h1><p>登录以管理本机短信与网络。</p><form id="login">${field("username", "用户名", "text", "value=admin readonly autocomplete=username")}${field("password", "管理员密码", "password", "required maxlength=128 autocomplete=current-password")}${submit("登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
   }
   function shell(page, body) {
-    root.innerHTML = `<div class="shell"><aside class="rail">${brand}<nav aria-label="主导航">${navs.map(([p, i]) => `<a class="navlink ${page === p ? "active" : ""}" href="#${p}" ${page === p ? 'aria-current="page"' : ""}>${icon(i)}${labels[p]}</a>`).join("")}</nav><div class="foot">${historyOnly ? "" : `<a href="/basic">本机基础管理 ↗</a>${button("logout", icon("logout") + " 退出登录", "ghost")}`}</div></aside><div class="stage"><header class="top"><span>短信网关　/　<strong>${labels[page] || ""}</strong></span><span>${esc(historyOnly ? "云端历史" : app.status?.network?.hostname || "本机管理")}</span></header><main class="main" id="content">${body}</main></div></div>`;
+    const link = ([route, glyph]) =>
+      `<a class="navlink ${page === route ? "active" : ""}" href="/${route}" data-route ${page === route ? 'aria-current="page"' : ""}>${icon(glyph)}${labels[route]}</a>`;
+    const navigation = historyOnly
+      ? navs.map(link).join("")
+      : `${link(navs[2])}<div class="nav-group">${[navs[0], navs[1], navs[3]].map(link).join("")}</div><div class="nav-group">${navs.slice(4).map(link).join("")}</div>`;
+    const device = historyOnly ? "云端历史" : app.status?.network?.hostname || "本机设备";
+    const connection = app.status && !historyOnly
+      ? `<span class="top-connection ${app.status.wifi_has_ip ? "online" : ""}"><i class="dot"></i>${app.status.wifi_has_ip ? "局域网已连接" : "局域网未就绪"}</span>`
+      : "";
+    root.innerHTML = `<div class="shell">
+      <aside class="rail">${brand}<nav aria-label="主导航">${navigation}</nav>
+      <div class="foot">${historyOnly ? "" : `<a href="/basic">基础管理 ↗</a>${button("logout", icon("logout") + " 退出登录", "ghost")}`}</div></aside>
+      <div class="stage"><header class="top"><span>${labels[page]}</span><div class="top-device">${connection}<strong>${esc(device)}</strong></div></header>
+      <main class="main" id="content">${body}</main></div></div>`;
   }
-  function rows(list, box) {
+  function rows(list, box, columns = false, selected = "") {
     if (!list.length)
       return empty(box === "inbox" ? "暂无符合条件的来信" : "暂无发件任务");
-    return list
-      .map((r) => {
-        const inbox = box === "inbox",
-          s = inbox ? (r.read ? "已读" : "未读") : word(r.status);
-        return `<button class="msg" data-open="${box}/${esc(r.id)}"><span class="avatar">${icon(inbox ? "mail" : "outbox")}</span><span><strong>${esc(inbox ? r.sender : r.to)}</strong><small>${esc(r.excerpt || "（空正文）")}</small></span>${tag(s, ["failed", "partial", "unknown"].includes(r.status) ? "bad" : r.status === "queued" ? "wait" : "")}</button>`;
-      })
-      .join("");
+    const inbox = box === "inbox";
+    const body = list.map((r) => {
+      const state = inbox ? (r.read ? "已读" : "未读") : word(r.status);
+      const summary = esc(r.excerpt || "（空正文）");
+      const number = esc(inbox ? r.sender : r.to);
+      const when = r.created || r.carrier_at || r.received_at;
+      const status = tag(state, inbox
+        ? (r.read ? "" : "unread")
+        : ["failed", "partial", "unknown"].includes(r.status) ? "bad" : r.status === "queued" ? "wait" : "");
+      return `<button type="button" class="msg${inbox && !r.read ? " is-unread" : ""}" data-open="${box}/${esc(r.id)}"${selected === r.id ? ' aria-current="true"' : ""}>
+        <span class="msg-contact"><span class="avatar">${icon(inbox ? "mail" : "outbox")}</span><strong>${number}</strong></span>
+        <span class="msg-summary">${summary}</span><span class="msg-state">${status}</span>
+        ${columns ? `<span class="msg-time">${when ? esc(date(when)) : "—"}</span>` : ""}</button>`;
+    }).join("");
+    return columns
+      ? `<div class="message-table"><div class="message-columns" aria-hidden="true"><span>${inbox ? "发件人" : "收件人"}</span><span>短信摘要</span><span>状态</span><span>${inbox ? "接收时间" : "创建时间"}</span></div>${body}</div>`
+      : `<div class="message-list">${body}</div>`;
   }
   function overview(s, recent) {
     const bars =
@@ -202,17 +245,19 @@
     const metric = (destination, i, label, n) =>
       `<button class="metric" data-open="${destination}"><header>${icon(i)}${label}</header><strong>${num(n)}</strong></button>`;
     return (
-      title(
-        "设备概览",
-        "本机网络、短信与同步状态",
-        button("compose", icon("write") + " 写短信", "primary"),
-      ) +
-      `<section class="hero"><div><div class="eyebrow">ESP32-C3　/　ML307A</div><h2>${s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪"}</h2><p>${esc(s.network?.ssid || "Wi-Fi 未连接")}　·　${esc(s.network?.ip || "尚未取得 IP")}</p></div><div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></section>
- <div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
- <div class="cols"><section class="panel">${heading("最近来信", '<a href="#inbox">全部来信 →</a>')}${rows(recent.items, "inbox")}</section>${section("设备连接", kv("Wi-Fi", s.wifi_has_ip ? "局域网已连接" : "离线") + kv("SIM 卡", s.sim_ready ? "已识别" : "待识别") + kv("蜂窝网络", s.cell_registered ? "已注册" : "待注册") + kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测")) + kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) + kv("云端", word(s.cloud_status)))}</div>`
+      title("设备概览", "查看短信收发、局域网与云同步状态。",
+        button("compose", icon("write") + " 写短信", "primary")) +
+      `<div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
+      <div class="overview-grid"><section class="panel recent-panel">${heading("最近来信", '<a href="/inbox" data-route>查看收件箱 →</a>')}${rows(recent.items, "inbox")}</section>
+      <div><section class="panel status-panel">${heading("设备连接")}<div class="device-signal">
+      <div>${tag(s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪", s.sms_tx_ready ? "good" : "wait")}
+      <p>${esc(s.network?.ssid || "Wi-Fi 未连接")}<small>${esc(s.network?.ip || "尚未取得 IP")}</small></p></div>
+      <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
+      ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("蜂窝网络", s.cell_registered ? "已注册" : "待注册")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", word(s.cloud_status))}
+      <a class="panel-link" href="/diagnostics" data-route>查看设备诊断 →</a></section></div></div>`
     );
   }
-  function listPage(box) {
+  function listPage(box, selected = null) {
     const inbox = box === "inbox",
       historyUrl = app.settings?.history_url;
     const options = inbox
@@ -230,7 +275,10 @@
           ? `<a href="${esc(historyUrl)}" target="_blank" rel="noreferrer">云端历史 ↗</a>`
           : "",
       ) +
-      `<section class="panel"><div class="split filters">${options}${button("refresh", icon("refresh") + " 刷新", "ghost")}</div>${rows(app.items, box)}${app.cursor ? button("more", "加载更多", "more") : ""}</section>`
+      `<div class="mailbox ${selected ? "has-detail" : ""}"><section class="panel mailbox-list">
+        <div class="split filters">${options}${button("refresh", icon("refresh") + " 刷新", "ghost")}</div>
+        ${rows(app.items, box, !selected, selected?.id)}${app.cursor ? button("more", "加载更多", "more") : ""}
+      </section>${selected ? `<section class="mailbox-detail" aria-label="短信详情">${detail(box, selected)}</section>` : ""}</div>`
     );
   }
   async function loadPage(box, more = false) {
@@ -243,6 +291,7 @@
     if (generation !== app.ticket) return false;
     app.items = more ? [...app.items, ...result.items] : result.items;
     app.cursor = result.next_cursor;
+    app.mailbox = box;
     return true;
   }
   function detail(box, r) {
@@ -254,9 +303,8 @@
     const deviceTime = r.created || (r.time_source === "modem" ? null : r.received_at);
     app.detail = r;
     return (
-      `<a class="back" href="#${box}">← 返回${labels[box]}</a>` +
-      title(inbox ? "来信详情" : "发件详情", date(deviceTime || carrierTime)) +
-      `<article class="panel form-panel">${heading(number, inbox ? tag(r.read ? "已读" : "未读") : tag(word(r.status)))}<div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
+      `<a class="back" href="/${box}" data-route>← 返回${labels[box]}</a>` +
+      `<article class="panel detail-panel">${heading(number, inbox ? tag(r.read ? "已读" : "未读", r.read ? "" : "unread") : tag(word(r.status)))}<p class="detail-date">${esc(date(deviceTime || carrierTime))}</p><div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
  ${
    inbox
      ? kv("运营商短信时间", carrierTime ? date(carrierTime) : "无有效记录") +
@@ -284,9 +332,11 @@
   function composing() {
     return (
       title("写短信", "确认号码与预估分段后提交。") +
-      `<form id="compose" class="panel form-panel">${field("to", "收件号码", "tel", `value="${esc(app.draft.to)}" placeholder="+86 或国内手机号" required`)}
- <label class="field">短信正文<textarea name="text" rows="7" required placeholder="输入要发送的内容…">${esc(app.draft.text)}</textarea></label>
- <div class="split"><output id="preview">输入后预览编码与分段</output>${submit("确认发送")}</div></form>`
+      `<form id="compose" class="compose-grid">
+       <section class="panel">${field("to", "收件号码", "tel", `value="${esc(app.draft.to)}" placeholder="+86 或国内手机号" required`)}
+       <label class="field">短信正文<textarea name="text" rows="9" required placeholder="输入要发送的内容…">${esc(app.draft.text)}</textarea></label></section>
+       <section class="panel compose-review">${heading("发送预览")}<output id="preview">填写正文后显示编码与分段</output>${submit("确认发送")}</section>
+      </form>`
     );
   }
   function settings(keys) {
@@ -294,7 +344,7 @@
       n = app.status?.network || {};
     return (
       title("系统设置", "网络连接、资源地址与调用凭据。") +
-      `<div class="cols"><div>` +
+      `<div class="cols settings-grid"><div>` +
       section(
         "Wi-Fi 网络",
         `<p class="muted">${esc(n.ssid || "尚未连接")} · ${esc(n.ip || "")} · ${esc(n.trial === "idle" ? "待机" : word(n.trial))}</p><form id="wifi">${field("ssid", "新网络名称", "text", "required maxlength=32")}${field("password", "Wi-Fi 密码", "password", "maxlength=63 autocomplete=new-password")}${submit("试连并保存")}</form>`,
@@ -390,12 +440,7 @@
     );
   }
   async function render() {
-    const [raw, id] = location.hash.slice(1).split("/");
-    const page = navs.some(([k]) => k === raw)
-      ? raw
-      : historyOnly
-        ? "inbox"
-        : "home";
+    const { page, id } = readRoute(location.pathname) || { page: navs[0][0] };
     const version = ++app.ticket;
     app.page = page;
     if (!root.querySelector(".shell")) shell(page, empty("正在读取数据…"));
@@ -410,12 +455,13 @@
       if (page === "home")
         body = overview(app.status, await api("inbox?limit=4"));
       else if (page === "inbox" || page === "outbox") {
-        if (id)
-          body = detail(page, await api(page + "/" + encodeURIComponent(id)));
-        else {
-          if (!(await loadPage(page))) return;
-          body = listPage(page);
-        }
+        if ((!id || app.mailbox !== page) && !(await loadPage(page))) return;
+        const selected = id ? await api(page + "/" + encodeURIComponent(id)) : null;
+        if (version !== app.ticket) return;
+        if (selected) app.items = app.items.map((item) => item.id === selected.id
+          ? { ...item, status: selected.status, read: selected.read }
+          : item);
+        body = listPage(page, selected);
       } else if (page === "compose") body = composing();
       else if (page === "settings") body = settings(await api("admin/keys"));
       else body = diagnostics(app.status, await api("diagnostics/audit"));
@@ -473,6 +519,7 @@
   root.addEventListener("change", (e) => {
     if (e.target.id === "task-filter") {
       app.filter = e.target.value;
+      app.mailbox = "";
       render();
     }
   });
@@ -487,11 +534,7 @@
     try {
       switch (f.id) {
         case "login":
-          await api(
-            f.dataset.claimed === "true" ? "session" : "claim",
-            "POST",
-            d,
-          );
+          await api("session", "POST", d);
           await start();
           break;
         case "compose": {
@@ -504,12 +547,16 @@
             ))
           )
             break;
-          app.draft.key ||= crypto.randomUUID();
+          app.draft.key ||= Array.from(
+            crypto.getRandomValues(new Uint8Array(16)),
+            (byte) => byte.toString(16).padStart(2, "0"),
+          ).join("");
           const r = await api("outbox", "POST", d, {
             "Idempotency-Key": app.draft.key,
           });
           app.draft = { to: "", text: "", key: "" };
-          location.hash = "outbox/" + r.id;
+          app.mailbox = "";
+          navigate("/outbox/" + r.id);
           flash("已受理，可在此查看提交进度。");
           break;
         }
@@ -528,7 +575,7 @@
         case "password":
           await api("admin/password", "POST", d);
           app.csrf = "";
-          login(true);
+          login();
           flash("密码已修改，请重新登录。");
           break;
         case "timezone":
@@ -565,16 +612,25 @@
     }
   });
   root.addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-route]");
+    if (link) {
+      if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
+        return;
+      e.preventDefault();
+      navigate(link.getAttribute("href"));
+      return;
+    }
     const b = e.target.closest("button");
     if (!b || b.disabled) return;
     const a = b.dataset.do;
     try {
       if (b.dataset.open) {
-        location.hash = b.dataset.open;
+        navigate("/" + b.dataset.open);
         return;
       }
       if (b.dataset.unread !== undefined) {
         app.unread = b.dataset.unread === "1";
+        app.mailbox = "";
         await render();
         return;
       }
@@ -587,21 +643,28 @@
       }
       if (!a) return;
       b.disabled = true;
-      if (a === "compose") location.hash = "compose";
+      if (a === "compose") navigate("/compose");
       else if (a === "refresh") {
+        app.mailbox = "";
         if (app.page === "diagnostics") {
           await api("diagnostics/refresh", "POST", {});
           flash("已请求模组刷新。");
         }
         await render();
       } else if (a === "more") {
-        if (await loadPage(app.page, true)) shell(app.page, listPage(app.page));
+        if (await loadPage(app.page, true)) {
+          const selected = readRoute(location.pathname)?.id ? app.detail : null;
+          shell(app.page, listPage(app.page, selected));
+        }
       } else if (a === "logout") {
         await api("session", "DELETE");
         app.csrf = "";
         app.settings = null;
+        app.mailbox = "";
+        app.items = [];
+        app.detail = null;
         app.draft = { to: "", text: "", key: "" };
-        login(true);
+        login();
       } else if (a === "abandon") {
         if (
           await confirmAction(
@@ -623,10 +686,10 @@
         )
           return;
         app.draft = { to: app.detail.to, text: app.detail.text, key: "" };
-        location.hash = "compose";
+        navigate("/compose");
       } else if (a === "reply") {
         app.draft = { to: app.detail.sender, text: "", key: "" };
-        location.hash = "compose";
+        navigate("/compose");
       } else if (a === "mark") {
         await api("inbox/" + app.detail.id, "PATCH", {
           read: !app.detail.read,
@@ -644,7 +707,7 @@
         ))
       ) {
         await api(app.page + "/" + app.detail.id, "DELETE", { confirm: true });
-        location.hash = app.page;
+        navigate("/" + app.page);
         flash("记录已删除。");
       } else if (
         a === "reset-assets" &&
@@ -654,7 +717,7 @@
         ))
       ) {
         await api("admin/settings", "PATCH", { reset_assets: true });
-        location.assign("/basic");
+        location.assign("/");
       }
     } catch (err) {
       flash(err.message);
@@ -670,7 +733,7 @@
     try {
       const s = await api("session");
       if (!s.authenticated) {
-        login(s.claimed);
+        login();
         return;
       }
       app.csrf = s.csrf;
@@ -679,12 +742,7 @@
       root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<p>${esc(err.message)}</p><a href="/basic">打开本机基础管理</a></section></div>`;
     }
   }
-  window.addEventListener("hashchange", () => {
-    if (historyOnly || app.csrf) {
-      render();
-      window.scrollTo(0, 0);
-    }
-  });
+  window.addEventListener("popstate", onNavigation);
   let polling = false;
   setInterval(async () => {
     if (
@@ -716,5 +774,10 @@
       polling = false;
     }
   }, 20000);
+  if (location.pathname === "/") {
+    const oldPath = "/" + location.hash.slice(1);
+    const path = readRoute(oldPath) ? oldPath : "/" + navs[0][0];
+    history.replaceState(null, "", path + location.search);
+  }
   start();
 })();

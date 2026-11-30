@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/firmware.yml
       - firmware/**
+      - webui/src/**
 permissions:
   contents: read
 jobs:
