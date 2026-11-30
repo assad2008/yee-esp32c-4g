@@ -2,10 +2,8 @@
 #include "esp_http_server.h"
 #include "values.h"
 void auth_init(void);
-bool auth_claimed(void);
-bool auth_claim(const char *code, const char *password);
 bool auth_change(const char *old, const char *password);
-bool auth_login(httpd_req_t *r, const char *password);
+bool auth_login(httpd_req_t *r, const char *username, const char *password);
 void auth_logout(httpd_req_t *r);
 const char *auth_session(httpd_req_t *r);
 const char *auth_machine(httpd_req_t *r);

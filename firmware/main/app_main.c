@@ -14,7 +14,6 @@
 #include "wifi_manager.h"
 #include <stdio.h>
 #include <string.h>
-extern void gw_print_claim(void);
 static bool configure_cloud(cJSON *o)
 {
     const char *url = strval(o, "url"), *id = strval(o, "device_id"), *token = strval(o, "token"),
@@ -47,7 +46,6 @@ static void console_line(char *line)
         cJSON_Delete(s);
     } else if (!strcmp(line, "setup")) {
         wifi_open_setup();
-        gw_print_claim();
     } else if (!strcmp(line, "recover-admin CONFIRM")) {
         if (gw_web_reset_usb()) {
             printf("\nGW RECOVERY OK\n");

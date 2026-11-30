@@ -27,6 +27,7 @@ export function previewServer() {
     keys = [],
     settings = { minute: 5, day: 50, asset_base_url: "", history_url: "" };
   let logged = true,
+    password = "123654!",
     ssid = "研发实验室";
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost"),
@@ -72,7 +73,11 @@ export function previewServer() {
       }
       const body = raw ? JSON.parse(raw) : {};
       if (path === "session") {
-        if (m === "POST") logged = true;
+        if (m === "POST") {
+          if (body.username !== "admin" || body.password !== password)
+            return json({ error: { code: "AUTH_REQUIRED" } }, 401);
+          logged = true;
+        }
         if (m === "DELETE") logged = false;
         return json({
           claimed: true,
@@ -126,7 +131,13 @@ export function previewServer() {
         ssid = body.ssid;
         return json({}, 202);
       }
-      if (path === "admin/password") {
+      if (path === "admin/password" && m === "POST") {
+        if (
+          body.old !== password || typeof body.password !== "string" ||
+          Buffer.byteLength(body.password) < 10 || Buffer.byteLength(body.password) > 128
+        )
+          return json({ error: { code: "SCOPE_DENIED" } }, 403);
+        password = body.password;
         logged = false;
         return json({});
       }

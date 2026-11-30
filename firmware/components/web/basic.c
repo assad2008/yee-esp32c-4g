@@ -392,16 +392,12 @@ esp_err_t basic_page(httpd_req_t *r, bool ap, const char *notice)
     if (ap)
         views_wifi(r, true, csrf);
     else if (!csrf) {
-        bool claimed = auth_claimed();
-        chunk(r, "<article><h1>");
-        chunk(r, claimed ? "管理员登录" : "认领设备");
-        chunk(r, "</h1>");
-        form(r, claimed ? "/session" : "/claim", "POST", NULL);
-        if (!claimed)
-            chunk(r, "<label>USB 串口认领码<input name=code required autocomplete=off></label>");
-        chunk(r, "<label>管理员密码<input name=password type=password required minlength=10 "
-                 "maxlength=128></label>");
-        save(r, claimed ? "登录" : "创建管理员");
+        chunk(r, "<article><h1>管理员登录</h1>");
+        form(r, "/session", "POST", NULL);
+        chunk(r, "<label>用户名<input name=username value=admin readonly autocomplete=username></label>"
+                 "<label>管理员密码<input name=password type=password required maxlength=128 "
+                 "autocomplete=current-password></label>");
+        save(r, "登录");
         chunk(r, "</article>");
     } else {
         chunk(r, "<nav><a href='/basic'>概览</a><a href='?box=inbox'>收件箱</a><a "

@@ -14,7 +14,8 @@ typedef struct {
     bool http;
 } session_t;
 static session_t sessions[SESSIONS];
-static char claim[25], verifier[99], owner[41];
+static char verifier[99], owner[41];
+static bool default_password_active;
 static int fails;
 static int64_t retry;
 static bool password_ok(const char *s)
@@ -44,27 +45,22 @@ static bool save_password(const char *s)
     if (gw_config_write("admin_v1", stored) != ESP_OK)
         return false;
     strcpy(verifier, stored);
+    default_password_active = false;
     memset(sessions, 0, sizeof(sessions));
-    memset(claim, 0, sizeof(claim));
     fails = 0;
     return true;
 }
 void auth_init(void)
 {
-    if (gw_config_read("admin_v1", verifier, sizeof(verifier)) == ESP_ERR_NVS_NOT_FOUND ||
-        !strcmp(verifier, "reset")) {
+    esp_err_t err = gw_config_read("admin_v1", verifier, sizeof(verifier));
+    default_password_active = err == ESP_ERR_NVS_NOT_FOUND ||
+                              (err == ESP_OK && !strcmp(verifier, "reset"));
+    if (err != ESP_OK || default_password_active)
         verifier[0] = 0;
-        random_hex(claim, 12);
-        printf("\n4GWIFI CLAIM %s\n", claim);
-    }
 }
 bool auth_reset_usb(void)
 {
     return gw_config_write("admin_v1", "reset") == ESP_OK;
-}
-bool auth_claimed(void)
-{
-    return *verifier != 0;
 }
 bool auth_throttled(void)
 {
@@ -80,14 +76,13 @@ static bool attempt(bool valid)
     }
     return valid;
 }
-bool auth_claim(const char *code, const char *s)
-{
-    return !auth_throttled() && !auth_claimed() && *claim && attempt(fixed_equal(claim, code)) &&
-           save_password(s);
-}
 static bool check(const char *s)
 {
-    if (auth_throttled() || strlen(verifier) != 97 || strlen(s) > 128)
+    if (auth_throttled() || strlen(s) > 128)
+        return false;
+    if (default_password_active)
+        return attempt(fixed_equal(s, "123654!"));
+    if (strlen(verifier) != 97)
         return false;
     char salt[33], out[65];
     memcpy(salt, verifier, 32);
@@ -140,8 +135,10 @@ static void session_cookie(httpd_req_t *r, const char *value, unsigned max_age)
              session_cookie_name(http), value, max_age, http ? "" : "; Secure");
     httpd_resp_set_hdr(r, "Set-Cookie", cookie);
 }
-bool auth_login(httpd_req_t *r, const char *pw)
+bool auth_login(httpd_req_t *r, const char *username, const char *pw)
 {
+    if (strcmp(username, "admin"))
+        return attempt(false);
     if (!check(pw))
         return false;
     int oldest = 0;
@@ -253,9 +250,4 @@ const char *auth_machine(httpd_req_t *r)
     }
     cJSON_Delete(a);
     return *owner ? owner : NULL;
-}
-void gw_print_claim(void)
-{
-    if (!auth_claimed() && *claim)
-        printf("\n4GWIFI CLAIM %s\n", claim);
 }

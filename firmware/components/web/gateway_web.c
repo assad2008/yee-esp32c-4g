@@ -251,7 +251,7 @@ static const char *message(int n)
 static const char *failure_operation(const char *path)
 {
     // Never record raw URLs, query parameters, credentials or submitted form data.
-    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session", "/claim",
+    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session",
         "/admin/keys", "/admin/settings", "/admin/password", "/admin/assets", "/settings/wifi",
         "/setup", "/diagnostics", "/status"};
     for (size_t i = 0; i < sizeof(groups) / sizeof(*groups); i++) {
@@ -326,18 +326,16 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
     }
     if (get && !strcmp(p, "/session")) {
         *out = cJSON_CreateObject();
-        setflag(*out, "claimed", auth_claimed());
+        setflag(*out, "claimed", true);
         setflag(*out, "authenticated", csrf != NULL);
         if (csrf)
             setstr(*out, "csrf", csrf);
         return 200;
     }
-    if (post && (!strcmp(p, "/session") || !strcmp(p, "/claim"))) {
+    if (post && !strcmp(p, "/session")) {
         if (auth_throttled())
             return 429;
-        if (!strcmp(p, "/claim") && !auth_claim(strval(in, "code"), strval(in, "password")))
-            return 403;
-        return auth_login(r, strval(in, "password")) ? 200 : 401;
+        return auth_login(r, strval(in, "username"), strval(in, "password")) ? 200 : 401;
     }
     const char *machine = auth_machine(r);
     if (!machine && !csrf)

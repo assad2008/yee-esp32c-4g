@@ -43,7 +43,7 @@ def create_identity(host, addresses):
                                        serialization.NoEncryption()).decode()}
 
 
-def exchange(port, line, prefix, timeout=12):
+def exchange(port, line, prefix, timeout=12, on_line=None):
     port.write((line + "\n").encode())
     port.flush()
     until = time.monotonic() + timeout
@@ -51,7 +51,15 @@ def exchange(port, line, prefix, timeout=12):
         result = port.readline().decode("utf-8", "replace").strip()
         if result.startswith(prefix):
             return result[len(prefix):].strip()
+        if result and on_line is not None:
+            on_line(result)
     raise RuntimeError("设备未应答，请确认已安装本项目固件，并关闭占用串口的监视器。")
+
+
+def print_wifi_log(line):
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+    if re.match(r"^[EWIDV] \(\d+\) (?:wifi|esp_netif_handlers|gateway_wifi):", clean):
+        print(clean, flush=True)
 
 
 def main():
@@ -63,7 +71,8 @@ def main():
     tls.add_argument("--ca", type=Path, required=True, help="新建 CA 公钥证书文件")
     for name in ["info", "setup", "recover-admin"]:
         sub.add_parser(name)
-    sub.add_parser("wifi", help="通过 USB 输入 Wi-Fi，无需连接配网热点")
+    wifi = sub.add_parser("wifi", help="通过 USB 输入 Wi-Fi，无需连接配网热点")
+    wifi.add_argument("--verbose", action="store_true", help="同时显示设备 Wi-Fi 和 DHCP 日志")
     sub.add_parser("cloud", help="从环境变量读取云端配置")
     args = parser.parse_args()
     import serial
@@ -81,11 +90,12 @@ def main():
         elif args.action == "wifi":
             from getpass import getpass
             candidate = {"ssid": input("2.4 GHz Wi-Fi 名称："), "password": getpass("Wi-Fi 密码（开放网络留空）：")}
-            if exchange(port, "wifi " + json.dumps(candidate), "GW WIFI ") != "STARTED":
+            on_line = print_wifi_log if args.verbose else None
+            if exchange(port, "wifi " + json.dumps(candidate), "GW WIFI ", on_line=on_line) != "STARTED":
                 raise RuntimeError("试连未开始，请检查凭据长度或等待正在进行的试连")
             for _ in range(34):
                 time.sleep(2)
-                state = exchange(port, "wifi-status", "GW TRIAL ")
+                state = exchange(port, "wifi-status", "GW TRIAL ", on_line=on_line)
                 if state.startswith(("connected ", "rolled_back ", "save_failed ")):
                     print(state)
                     return
@@ -98,14 +108,14 @@ def main():
         elif args.action == "info":
             print(exchange(port, "info", "GW HOST "))
         elif args.action == "recover-admin":
-            if input("输入设备串口名确认撤销管理员会话并重新认领：") == args.port:
+            if input("输入设备串口名确认恢复管理员初始密码并撤销会话：") == args.port:
                 print(exchange(port, "recover-admin CONFIRM", "GW RECOVERY "))
         else:
             port.write(b"setup\n")
             until = time.monotonic() + 12
             while time.monotonic() < until:
                 line = port.readline().decode("utf-8", "replace").strip()
-                if "4GWIFI SETUP " in line or "4GWIFI CLAIM " in line:
+                if "4GWIFI SETUP " in line:
                     print(line)
 
 

@@ -29,7 +29,7 @@ idf.py size-components
 (Get-Item build/wifi4g_gateway.bin).Length
 ```
 
-单个应用槽大小为 1,703,936 字节。构建命令生成镜像和分区表。首次写板前请按配网指南备份原厂 4 MiB Flash。Wi-Fi 管理独立于 SIM，现场可以先完成认领和界面配置。
+单个应用槽大小为 1,703,936 字节。构建命令生成镜像和分区表。首次写板前请按配网指南备份原厂 4 MiB Flash。Wi-Fi 管理独立于 SIM，现场可以先登录并配置界面。
 
 ### 通过 API 发一条短信
 

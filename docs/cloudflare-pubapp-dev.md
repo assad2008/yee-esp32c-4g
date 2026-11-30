@@ -154,7 +154,7 @@ Invoke-RestMethod @upload
 
 ## 6. 板端接入云同步
 
-本项目固件完成构建、烧录、配网和认领后，在连接设备的 Windows 电脑上执行。COM8 换成实际串口，先关闭串口监视器。设备需取得时间以校验云端 HTTPS 证书。项目已有的固件构建及实物验证状态见 `docs/verification.md`，首次板端设置见 `docs/provisioning.md`。
+本项目固件完成构建、烧录、配网并登录后，在连接设备的 Windows 电脑上执行。COM8 换成实际串口，先关闭串口监视器。设备需取得时间以校验云端 HTTPS 证书。项目已有的固件构建及实物验证状态见 `docs/verification.md`，首次板端设置见 `docs/provisioning.md`。
 
 ```powershell
 Set-Location $project
@@ -233,7 +233,7 @@ Invoke-RestMethod -Uri "https://sms-api.pubapp.dev/api/v1/outbox/$env:SMS_JOB_ID
 
 首次没有任务时，可先用格式正确的未知 ID（`out_` 加 32 个小写十六进制字符）测试链路，双重认证成功后预期收到**板端 JSON 404**。验证真实发件时，使用同一组请求头，对 `POST /api/v1/outbox` 再加 `Idempotency-Key`，正文为 `{"to":"测试手机号码","text":"网关联调编号"}`。将号码替换成自己的测试手机；该调用会实际发短信，可能按段计费。同一业务事件重试沿用同一个键。新任务预期 202，重复提交同一内容预期 200 和原任务 ID。
 
-## 8. 常见现象与定位
+## 8. 常见现象与��位
 
 | 现象 | 优先检查 |
 | --- | --- |

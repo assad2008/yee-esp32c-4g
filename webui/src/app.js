@@ -169,7 +169,7 @@
     if (!r.ok) {
       if (r.status === 401 && !historyOnly && app.csrf) {
         app.csrf = "";
-        login(true);
+        login();
       }
       throw Error(
         errors[v.error?.code] || `请求失败（${v.error?.code || r.status}）`,
@@ -177,10 +177,10 @@
     }
     return v;
   }
-  function login(claimed) {
+  function login() {
     app.page = "login";
     app.ticket++;
-    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>${claimed ? "管理员登录" : "认领这台网关"}</h1><p>${claimed ? "登录以管理本机短信与网络。" : "从设备 USB 串口读取认领码，设置管理员密码。"}</p><form id="login" data-claimed="${claimed}">${claimed ? "" : field("code", "一次性认领码", "text", "required autocomplete=off")}${field("password", claimed ? "管理员密码" : "设置管理员密码", "password", `required minlength=10 maxlength=128 autocomplete=${claimed ? "current-password" : "new-password"}`)}${submit(claimed ? "登录" : "认领并登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
+    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>管理员登录</h1><p>登录以管理本机短信与网络。</p><form id="login">${field("username", "用户名", "text", "value=admin readonly autocomplete=username")}${field("password", "管理员密码", "password", "required maxlength=128 autocomplete=current-password")}${submit("登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
   }
   function shell(page, body) {
     root.innerHTML = `<div class="shell"><aside class="rail">${brand}<nav aria-label="主导航">${navs.map(([p, i]) => `<a class="navlink ${page === p ? "active" : ""}" href="#${p}" ${page === p ? 'aria-current="page"' : ""}>${icon(i)}${labels[p]}</a>`).join("")}</nav><div class="foot">${historyOnly ? "" : `<a href="/basic">本机基础管理 ↗</a>${button("logout", icon("logout") + " 退出登录", "ghost")}`}</div></aside><div class="stage"><header class="top"><span>短信网关　/　<strong>${labels[page] || ""}</strong></span><span>${esc(historyOnly ? "云端历史" : app.status?.network?.hostname || "本机管理")}</span></header><main class="main" id="content">${body}</main></div></div>`;
@@ -487,11 +487,7 @@
     try {
       switch (f.id) {
         case "login":
-          await api(
-            f.dataset.claimed === "true" ? "session" : "claim",
-            "POST",
-            d,
-          );
+          await api("session", "POST", d);
           await start();
           break;
         case "compose": {
@@ -531,7 +527,7 @@
         case "password":
           await api("admin/password", "POST", d);
           app.csrf = "";
-          login(true);
+          login();
           flash("密码已修改，请重新登录。");
           break;
         case "timezone":
@@ -604,7 +600,7 @@
         app.csrf = "";
         app.settings = null;
         app.draft = { to: "", text: "", key: "" };
-        login(true);
+        login();
       } else if (a === "abandon") {
         if (
           await confirmAction(
@@ -673,7 +669,7 @@
     try {
       const s = await api("session");
       if (!s.authenticated) {
-        login(s.claimed);
+        login();
         return;
       }
       app.csrf = s.csrf;

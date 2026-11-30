@@ -22,7 +22,8 @@ static credentials_t saved, candidate;
 static QueueHandle_t commands;
 static SemaphoreHandle_t mutex;
 static esp_netif_t *station, *hotspot;
-static int64_t ap_until, trial_until, retry_at, disconnect_until;
+static int64_t ap_until, trial_until, retry_at, disconnect_until, ipv4_until;
+static const int ipv4_wait_seconds = 30;
 static unsigned backoff = 1;
 static char hostname[32], last_result[32] = "idle";
 static bool ap_on, online, connecting;
@@ -148,6 +149,7 @@ static void network_task(void *unused)
             trial_until = now + 60;
             online = false;
             retry_at = 0;
+            ipv4_until = 0;
             backoff = 1;
             strcpy(last_result, "testing");
             switch_wifi(&candidate, now);
@@ -156,6 +158,7 @@ static void network_task(void *unused)
         if (e == DOWN) {
             online = false;
             connecting = false;
+            ipv4_until = 0;
             if (disconnect_until) {
                 disconnect_until = 0;
                 connect_wifi(target, now);
@@ -166,19 +169,26 @@ static void network_task(void *unused)
         if (e == ASSOCIATED && !disconnect_until && connected_to(target->ssid)) {
             connecting = false;
             retry_at = 0;
+            if (!trial_until && !online)
+                ipv4_until = now + ipv4_wait_seconds;
         }
         if (e == LOST_IP) {
             esp_netif_ip_info_t ip = {0};
-            if (esp_netif_get_ip_info(station, &ip) == ESP_OK && !ip.ip.addr)
+            if (esp_netif_get_ip_info(station, &ip) == ESP_OK && !ip.ip.addr) {
                 online = false;
+                if (!trial_until && !disconnect_until && connected_to(target->ssid))
+                    ipv4_until = now + ipv4_wait_seconds;
+            }
         }
-        if (e == UP && !disconnect_until) {
+        bool ipv4_expired = ipv4_until && now >= ipv4_until;
+        if ((e == UP || ipv4_expired) && !disconnect_until) {
             esp_netif_ip_info_t ip = {0};
             if (esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr &&
                 connected_to(target->ssid)) {
                 online = true;
                 connecting = false;
                 retry_at = 0;
+                ipv4_until = 0;
                 backoff = 1;
                 printf("\n4GWIFI LAN http://" IPSTR "/ HTTPS=https://%s.local/\n", IP2STR(&ip.ip),
                        hostname);
@@ -212,6 +222,10 @@ static void network_task(void *unused)
             disconnect_until = 0;
             connecting = false;
             switch_wifi(target, now);
+        } else if (ipv4_expired && ipv4_until) {
+            ipv4_until = 0;
+            ESP_LOGW(TAG, "No station IPv4 address after %d seconds, reconnecting", ipv4_wait_seconds);
+            switch_wifi(&saved, now);
         } else if (retry_at && now >= retry_at && !online && !connecting && !disconnect_until) {
             retry_at = 0;
             if (!connected_to(target->ssid))

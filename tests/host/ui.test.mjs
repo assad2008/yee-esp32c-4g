@@ -100,11 +100,13 @@ test("board views use real route shapes and render message bodies as text", asyn
     assert.ok(!ui.root.innerHTML.includes("<img src=x"));
   }
 });
-test("unclaimed and logged-out board show only the corresponding form", async () => {
+test("logged-out devices show the fixed administrator login form", async () => {
   for (const claimed of [false, true]) {
     const ui = mount({ authenticated: false, claimed });
     await new Promise((r) => setImmediate(r));
-    assert.match(ui.root.innerHTML, claimed ? /管理员登录/ : /一次性认领码/);
+    assert.match(ui.root.innerHTML, /管理员登录/);
+    assert.match(ui.root.innerHTML, /name="username"[^>]*value=admin readonly/);
+    assert.doesNotMatch(ui.root.innerHTML, /认领码|minlength=10/);
     assert.deepEqual(ui.reads, ["/api/v1/session"]);
   }
 });
