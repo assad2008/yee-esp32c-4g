@@ -667,11 +667,12 @@ static esp_err_t dispatch(httpd_req_t *r)
     if (!ap && method != HTTP_GET && code < 300 && strcmp(p, "/sms/preview") &&
         strcmp(p, "/diagnostics/refresh")) {
         const char *client = auth_machine(r);
-        char target[86];
-        if (!strcmp(p, "/outbox") && *strval(out, "id"))
-            snprintf(target, sizeof(target), "/outbox/%s", strval(out, "id"));
-        else
-            snprintf(target, sizeof(target), "%s", p);
+        const char *target = p;
+        char outbox_target[86];
+        if (!strcmp(p, "/outbox") && *strval(out, "id")) {
+            snprintf(outbox_target, sizeof(outbox_target), "/outbox/%s", strval(out, "id"));
+            target = outbox_target;
+        }
         mailbox_audit(request_id, client ? client : "admin", target, code);
     }
     if (form) {
