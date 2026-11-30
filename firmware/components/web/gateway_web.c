@@ -112,29 +112,33 @@ static uint32_t local_ipv4(httpd_req_t *r)
     socklen_t len = sizeof(addr);
     return getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&addr, &len) ? 0 : socket_ipv4(&addr);
 }
-static bool lan_http_request(httpd_req_t *r, uint32_t local)
+static bool form_origin_allowed(httpd_req_t *r, bool http)
 {
-    struct sockaddr_storage addr = {0};
-    socklen_t len = sizeof(addr);
-    if (getpeername(httpd_req_to_sockfd(r), (struct sockaddr *)&addr, &len) ||
-        !wifi_is_lan_peer(local, socket_ipv4(&addr)))
+    char origin[268], host[260];
+    if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK)
         return false;
 
-    // Require the device IP in Host so a DNS name cannot be rebound to this interface.
-    char ip[INET_ADDRSTRLEN], host[INET_ADDRSTRLEN + 3], with_port[sizeof(host)];
-    if (!inet_ntop(AF_INET, &local, ip, sizeof(ip)) ||
-        httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK)
+    const char *authority;
+    if (!strncmp(origin, "https://", 8))
+        authority = origin + 8;
+    else if (http && !strncmp(origin, "http://", 7))
+        authority = origin + 7;
+    else
         return false;
-    snprintf(with_port, sizeof(with_port), "%s:80", ip);
-    if (strcmp(host, ip) && strcmp(host, with_port))
+    if (!*authority)
         return false;
-    if (r->method == HTTP_GET)
+
+    // With TLS termination, the browser origin can differ from the upstream Host.
+    if (http && httpd_req_get_hdr_value_len(r, "Sec-Fetch-Site")) {
+        char site[16];
+        return httpd_req_get_hdr_value_str(r, "Sec-Fetch-Site", site, sizeof(site)) == ESP_OK &&
+               !strcmp(site, "same-origin");
+    }
+    if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) == ESP_OK &&
+        !strcmp(authority, host))
         return true;
-
-    char origin[24], expected[24];
-    snprintf(expected, sizeof(expected), "http://%s", ip);
-    return httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) == ESP_OK &&
-           !strcmp(origin, expected);
+    return http && httpd_req_get_hdr_value_str(r, "X-Forwarded-Host", host, sizeof(host)) == ESP_OK &&
+           !strcmp(authority, host);
 }
 extern const char gw_desktop_css[];
 extern const char gw_desktop_js[];
@@ -143,6 +147,24 @@ static esp_err_t desktop_asset(httpd_req_t *r, const char *mime, const char *con
 {
     httpd_resp_set_type(r, mime);
     return httpd_resp_sendstr(r, content);
+}
+static bool desktop_path(const char *path)
+{
+    static const char *const pages[] = {"/home", "/inbox", "/compose", "/outbox",
+                                        "/settings", "/diagnostics"};
+    for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
+        if (!strcmp(path, pages[i]))
+            return true;
+    }
+
+    const char *id;
+    if (!strncmp(path, "/inbox/", sizeof("/inbox/") - 1))
+        id = path + sizeof("/inbox/") - 1;
+    else if (!strncmp(path, "/outbox/out_", sizeof("/outbox/out_") - 1))
+        id = path + sizeof("/outbox/out_") - 1;
+    else
+        return false;
+    return strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32;
 }
 static esp_err_t desktop_page(httpd_req_t *r)
 {
@@ -669,11 +691,15 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
             return verify_assets(r);
         if (!strcmp(path, "/"))
             return ap ? basic_page(r, true, NULL) : full(r);
+        if (!ap && desktop_path(path))
+            return full(r);
         if (!strcmp(path, "/setup") || (!ap && !strcmp(path, "/basic")))
             return basic_page(r, ap, NULL);
     }
     if (!form && (strncmp(path, base, 7) || path[7] != '/'))
         return json_response(r, 404, NULL);
+    if (form && !form_origin_allowed(r, http))
+        return json_response(r, 403, NULL);
     if (r->content_len > 4096)
         return json_response(r, 413, NULL);
     cJSON *in = NULL, *out = NULL;
@@ -698,19 +724,6 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
     if (form) {
         const char *op = strval(in, "method");
         method = !strcmp(op, "DELETE") ? HTTP_DELETE : !strcmp(op, "PATCH") ? HTTP_PATCH : HTTP_POST;
-    }
-    if (form && !http) {
-        char origin[160], host[120], expected[150];
-        if (httpd_req_get_hdr_value_str(r, "Origin", origin, sizeof(origin)) != ESP_OK ||
-            httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) {
-            cJSON_Delete(in);
-            return json_response(r, 403, NULL);
-        }
-        snprintf(expected, sizeof(expected), "https://%s", host);
-        if (strcmp(expected, origin)) {
-            cJSON_Delete(in);
-            return json_response(r, 403, NULL);
-        }
     }
     int code = route(r, ap, p, method, in, &out, form);
     if (!ap && method != HTTP_GET && code < 300 && strcmp(p, "/sms/preview") &&
@@ -773,7 +786,7 @@ static esp_err_t handle_request(httpd_req_t *r)
 {
     uint32_t local = local_ipv4(r);
     bool http = web_is_http(r);
-    if (http && !lan_http_request(r, local)) {
+    if (http && !wifi_is_station_address(local)) {
         httpd_resp_set_status(r, "403 Forbidden");
         return httpd_resp_sendstr(r, "Forbidden");
     }

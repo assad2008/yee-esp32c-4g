@@ -109,6 +109,24 @@
         ["settings", "settings"],
         ["diagnostics", "chip"],
       ];
+  const detailIds = { inbox: /^[0-9a-f]{32}$/, outbox: /^out_[0-9a-f]{32}$/ };
+  function readRoute(path) {
+    const [page, id, ...rest] = path.slice(1).split("/");
+    if (rest.length || !navs.some(([route]) => page === route)) return null;
+    if (id !== undefined && !detailIds[page]?.test(id)) return null;
+    return { page, id };
+  }
+  function onNavigation() {
+    if (historyOnly || app.csrf) {
+      render();
+      window.scrollTo(0, 0);
+    }
+  }
+  function navigate(path) {
+    if (location.pathname === path && !location.search && !location.hash) return;
+    history.pushState(null, "", path);
+    onNavigation();
+  }
   const word = (s) => words[s] || s || "—";
   const tag = (s, cls = "") =>
     `<span class="tag ${cls}"><i class="dot"></i>${esc(s)}</span>`;
@@ -186,7 +204,7 @@
   }
   function shell(page, body) {
     const link = ([route, glyph]) =>
-      `<a class="navlink ${page === route ? "active" : ""}" href="#${route}" ${page === route ? 'aria-current="page"' : ""}>${icon(glyph)}${labels[route]}</a>`;
+      `<a class="navlink ${page === route ? "active" : ""}" href="/${route}" data-route ${page === route ? 'aria-current="page"' : ""}>${icon(glyph)}${labels[route]}</a>`;
     const navigation = historyOnly
       ? navs.map(link).join("")
       : `${link(navs[2])}<div class="nav-group">${[navs[0], navs[1], navs[3]].map(link).join("")}</div><div class="nav-group">${navs.slice(4).map(link).join("")}</div>`;
@@ -230,13 +248,13 @@
       title("设备概览", "查看短信收发、局域网与云同步状态。",
         button("compose", icon("write") + " 写短信", "primary")) +
       `<div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
-      <div class="overview-grid"><section class="panel recent-panel">${heading("最近来信", '<a href="#inbox">查看收件箱 →</a>')}${rows(recent.items, "inbox")}</section>
+      <div class="overview-grid"><section class="panel recent-panel">${heading("最近来信", '<a href="/inbox" data-route>查看收件箱 →</a>')}${rows(recent.items, "inbox")}</section>
       <div><section class="panel status-panel">${heading("设备连接")}<div class="device-signal">
       <div>${tag(s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪", s.sms_tx_ready ? "good" : "wait")}
       <p>${esc(s.network?.ssid || "Wi-Fi 未连接")}<small>${esc(s.network?.ip || "尚未取得 IP")}</small></p></div>
       <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
       ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("蜂窝网络", s.cell_registered ? "已注册" : "待注册")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", word(s.cloud_status))}
-      <a class="panel-link" href="#diagnostics">查看设备诊断 →</a></section></div></div>`
+      <a class="panel-link" href="/diagnostics" data-route>查看设备诊断 →</a></section></div></div>`
     );
   }
   function listPage(box, selected = null) {
@@ -285,7 +303,7 @@
     const deviceTime = r.created || (r.time_source === "modem" ? null : r.received_at);
     app.detail = r;
     return (
-      `<a class="back" href="#${box}">← 返回${labels[box]}</a>` +
+      `<a class="back" href="/${box}" data-route>← 返回${labels[box]}</a>` +
       `<article class="panel detail-panel">${heading(number, inbox ? tag(r.read ? "已读" : "未读", r.read ? "" : "unread") : tag(word(r.status)))}<p class="detail-date">${esc(date(deviceTime || carrierTime))}</p><div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
  ${
    inbox
@@ -422,12 +440,7 @@
     );
   }
   async function render() {
-    const [raw, id] = location.hash.slice(1).split("/");
-    const page = navs.some(([k]) => k === raw)
-      ? raw
-      : historyOnly
-        ? "inbox"
-        : "home";
+    const { page, id } = readRoute(location.pathname) || { page: navs[0][0] };
     const version = ++app.ticket;
     app.page = page;
     if (!root.querySelector(".shell")) shell(page, empty("正在读取数据…"));
@@ -543,7 +556,7 @@
           });
           app.draft = { to: "", text: "", key: "" };
           app.mailbox = "";
-          location.hash = "outbox/" + r.id;
+          navigate("/outbox/" + r.id);
           flash("已受理，可在此查看提交进度。");
           break;
         }
@@ -599,12 +612,20 @@
     }
   });
   root.addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-route]");
+    if (link) {
+      if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
+        return;
+      e.preventDefault();
+      navigate(link.getAttribute("href"));
+      return;
+    }
     const b = e.target.closest("button");
     if (!b || b.disabled) return;
     const a = b.dataset.do;
     try {
       if (b.dataset.open) {
-        location.hash = b.dataset.open;
+        navigate("/" + b.dataset.open);
         return;
       }
       if (b.dataset.unread !== undefined) {
@@ -622,7 +643,7 @@
       }
       if (!a) return;
       b.disabled = true;
-      if (a === "compose") location.hash = "compose";
+      if (a === "compose") navigate("/compose");
       else if (a === "refresh") {
         app.mailbox = "";
         if (app.page === "diagnostics") {
@@ -632,7 +653,7 @@
         await render();
       } else if (a === "more") {
         if (await loadPage(app.page, true)) {
-          const selected = location.hash.includes("/") ? app.detail : null;
+          const selected = readRoute(location.pathname)?.id ? app.detail : null;
           shell(app.page, listPage(app.page, selected));
         }
       } else if (a === "logout") {
@@ -665,10 +686,10 @@
         )
           return;
         app.draft = { to: app.detail.to, text: app.detail.text, key: "" };
-        location.hash = "compose";
+        navigate("/compose");
       } else if (a === "reply") {
         app.draft = { to: app.detail.sender, text: "", key: "" };
-        location.hash = "compose";
+        navigate("/compose");
       } else if (a === "mark") {
         await api("inbox/" + app.detail.id, "PATCH", {
           read: !app.detail.read,
@@ -686,7 +707,7 @@
         ))
       ) {
         await api(app.page + "/" + app.detail.id, "DELETE", { confirm: true });
-        location.hash = app.page;
+        navigate("/" + app.page);
         flash("记录已删除。");
       } else if (
         a === "reset-assets" &&
@@ -721,12 +742,7 @@
       root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<p>${esc(err.message)}</p><a href="/basic">打开本机基础管理</a></section></div>`;
     }
   }
-  window.addEventListener("hashchange", () => {
-    if (historyOnly || app.csrf) {
-      render();
-      window.scrollTo(0, 0);
-    }
-  });
+  window.addEventListener("popstate", onNavigation);
   let polling = false;
   setInterval(async () => {
     if (
@@ -758,5 +774,10 @@
       polling = false;
     }
   }, 20000);
+  if (location.pathname === "/") {
+    const oldPath = "/" + location.hash.slice(1);
+    const path = readRoute(oldPath) ? oldPath : "/" + navs[0][0];
+    history.replaceState(null, "", path + location.search);
+  }
   start();
 })();

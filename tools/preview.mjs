@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 const page =
   '<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>短信网关 · 本地预览</title><link rel=stylesheet href="/app.css"><div id=app></div><script src="/app.js" defer></script></html>';
+const pagePath = /^\/(?:home|inbox|compose|outbox|settings|diagnostics|inbox\/[0-9a-f]{32}|outbox\/out_[0-9a-f]{32})?$/;
 export function previewServer() {
   const inbox = [
     ["+8613800001001", "设备调试的回信已收到，中文和换行显示正常。"],
@@ -49,7 +50,7 @@ export function previewServer() {
       res.end(JSON.stringify(v));
     };
     try {
-      if (p === "/" || p === "/basic") {
+      if (m === "GET" && (pagePath.test(p) || p === "/basic")) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(page);
         return;

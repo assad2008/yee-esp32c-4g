@@ -265,12 +265,11 @@ bool wifi_is_ap(uint32_t local)
     esp_netif_ip_info_t ip = {0};
     return !local || !hotspot || esp_netif_get_ip_info(hotspot, &ip) != ESP_OK || local == ip.ip.addr;
 }
-bool wifi_is_lan_peer(uint32_t local, uint32_t peer)
+bool wifi_is_station_address(uint32_t local)
 {
     esp_netif_ip_info_t ip = {0};
-    return local && peer && station && esp_netif_is_netif_up(station) &&
-           esp_netif_get_ip_info(station, &ip) == ESP_OK && local == ip.ip.addr && ip.netmask.addr &&
-           (peer & ip.netmask.addr) == (local & ip.netmask.addr);
+    return local && station && esp_netif_is_netif_up(station) &&
+           esp_netif_get_ip_info(station, &ip) == ESP_OK && local == ip.ip.addr;
 }
 cJSON *wifi_status(void)
 {

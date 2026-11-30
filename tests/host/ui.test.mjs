@@ -6,7 +6,7 @@ const source = await readFile(
   new URL("../../webui/src/app.js", import.meta.url),
   "utf8",
 );
-function mount({ mode = "", authenticated = true, claimed = true } = {}) {
+function mount({ mode = "", authenticated = true, claimed = true, path = "/" } = {}) {
   const callbacks = {},
     reads = [],
     root = {
@@ -26,7 +26,10 @@ function mount({ mode = "", authenticated = true, claimed = true } = {}) {
     parts_total: 1,
     parts_received: 1,
   };
-  const location = { hash: "" },
+  const address = (path) => new URL(path, "http://gateway.test");
+  const location = address(path),
+    entries = [],
+    setPath = (path) => { location.href = address(path).href; },
     doc = { querySelector: (s) => (s === "#app" ? root : null), hidden: false };
   const win = {
     addEventListener(n, cb) {
@@ -62,6 +65,16 @@ function mount({ mode = "", authenticated = true, claimed = true } = {}) {
   vm.runInNewContext(source, {
     document: doc,
     location,
+    history: {
+      pushState(_state, _title, path) {
+        entries.push(["push", path]);
+        setPath(path);
+      },
+      replaceState(_state, _title, path) {
+        entries.push(["replace", path]);
+        setPath(path);
+      },
+    },
     window: win,
     fetch: respond,
     AbortSignal,
@@ -75,18 +88,36 @@ function mount({ mode = "", authenticated = true, claimed = true } = {}) {
   return {
     root,
     reads,
-    async go(hash) {
-      location.hash = "#" + hash;
-      callbacks.hashchange();
+    location,
+    entries,
+    async go(route) {
+      setPath("/" + route);
+      callbacks.popstate();
       await new Promise((r) => setImmediate(r));
+    },
+    async clickRoute(path) {
+      let prevented = false;
+      await callbacks.click({
+        button: 0,
+        target: { closest: () => ({ getAttribute: () => path }) },
+        preventDefault() { prevented = true; },
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.ok(prevented);
     },
   };
 }
 test("board views use real route shapes and render message bodies as text", async () => {
   const ui = mount();
   await new Promise((r) => setImmediate(r));
+  assert.deepEqual(ui.entries, [["replace", "/home"]]);
   assert.match(ui.root.innerHTML, /短信通道已就绪/);
   assert.match(ui.root.innerHTML, /&lt;img/);
+  assert.match(ui.root.innerHTML, /href="\/inbox"/);
+  assert.doesNotMatch(ui.root.innerHTML, /href="#/);
+  await ui.clickRoute("/settings");
+  assert.deepEqual(ui.entries.at(-1), ["push", "/settings"]);
+  assert.match(ui.root.innerHTML, /校验并保存/);
   for (const [route, label] of [
     ["inbox", "全部"],
     ["inbox/" + "1".repeat(32), "回复短信"],
@@ -105,6 +136,17 @@ test("board views use real route shapes and render message bodies as text", asyn
       assert.match(ui.root.innerHTML, /aria-current="true"/);
       assert.match(ui.root.innerHTML, /class="mailbox-detail"/);
     }
+  }
+});
+test("message detail opens from a direct path and an old bookmark", async () => {
+  const detail = "/inbox/" + "1".repeat(32);
+  for (const path of [detail, "/#" + detail.slice(1)]) {
+    const ui = mount({ path });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ui.location.pathname, detail);
+    assert.equal(ui.location.hash, "");
+    assert.ok(ui.reads.includes("/api/v1" + detail));
+    assert.match(ui.root.innerHTML, /class="mailbox has-detail"/);
   }
 });
 test("logged-out devices show the fixed administrator login form", async () => {

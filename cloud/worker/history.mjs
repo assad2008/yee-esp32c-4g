@@ -104,7 +104,9 @@ export async function history(request, env, readJson) {
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
   };
-  if (path === "/" && method === "GET") {
+  const isPage = path === "/" || path === "/inbox" ||
+    (path.startsWith("/inbox/") && validId(path.slice("/inbox/".length)));
+  if (isPage && method === "GET") {
     const base = assets(env.ASSET_BASE_URL),
       origin = new URL(base).origin;
     return new Response(

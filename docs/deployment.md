@@ -44,6 +44,12 @@ python tools/provision.py --port COM8 cloud
 
 ## 实时管理和业务 API
 
+穿透或反向代理可以将整个站点转发到 `http://设备IP:80`，连接器能路由到板卡即可。保留请求路径、方法、请求头和 Cookie。对于 `/basic` 表单，建议保留外部 `Host`。如果代理需要改写 `Host`，同时转发浏览器的 `Sec-Fetch-Site`，或由代理设置 `X-Forwarded-Host` 为外部主机名及端口。
+
+将公网入口配置为 HTTPS，并在开启公网访问前通过局域网修改设备的初始管理员密码。代理到板卡的 HTTP 链路应在受信任的网络内。
+
+如需加密代理到板卡的链路，可采用以下 Cloudflare Tunnel HTTPS 回源示例。
+
 现场运行 cloudflared 的电脑、路由器或 NAS 需要能访问板卡。复制并修改 `deploy/tunnel/config.example.yml`。将设备 CA 从 DER 转为 PEM（例如 `certutil -encode gateway-01-ca.cer sms-origin-ca.pem`），将 `originServerName` 改为设备证书里的实际主机名，`service` 改为局域网保留 IP。
 
 为实时管理域单独设置 Access 管理员策略；为业务 API 域建立 Service Auth 策略。业务系统同时提供 `CF-Access-Client-Id`、`CF-Access-Client-Secret` 和设备自己的 `Authorization: Bearer …`。隧道模板的 API 域只匹配发件集合及指定格式的单条任务路径，设备仍检查方法、身份与任务归属。使用 cloudflared 的 `tunnel ingress validate` 检查现场配置，再在手机蜂窝网络测试。
