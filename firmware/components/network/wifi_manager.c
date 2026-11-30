@@ -24,6 +24,9 @@ static SemaphoreHandle_t mutex;
 static esp_netif_t *station, *hotspot;
 static int64_t ap_until, trial_until, retry_at, disconnect_until, ipv4_until;
 static const int ipv4_wait_seconds = 30;
+// Bare-QFN ESP32-C3 + PCB antenna boards can distort or brown-out TX bursts at 20 dBm;
+// cap runtime TX power at 8.5 dBm (34 * 0.25 dBm) so auth/assoc frames transmit cleanly.
+static const int8_t wifi_tx_power_qdbm = 34;
 static unsigned backoff = 1;
 static char hostname[32], last_result[32] = "idle";
 static char ap_password[17];
@@ -37,15 +40,30 @@ typedef struct {
     int kind;
     unsigned reason;
 } wifi_message_t;
+static void apply_bandwidth(wifi_mode_t mode)
+{
+    if (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA) {
+        esp_err_t err = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "Cannot set station HT20 bandwidth: %s", esp_err_to_name(err));
+    }
+    if (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) {
+        esp_err_t err = esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+        if (err != ESP_OK)
+            ESP_LOGW(TAG, "Cannot set AP HT20 bandwidth: %s", esp_err_to_name(err));
+    }
+}
 static esp_err_t set_mode(wifi_mode_t mode)
 {
     if (mode == radio_mode)
         return ESP_OK;
     esp_err_t err = esp_wifi_set_mode(mode);
-    if (err == ESP_OK)
+    if (err == ESP_OK) {
         radio_mode = mode;
-    else
+        apply_bandwidth(mode);
+    } else {
         ESP_LOGW(TAG, "Cannot select Wi-Fi mode %d: %s", (int)mode, esp_err_to_name(err));
+    }
     return err;
 }
 static bool connected_to(const char *name)
@@ -56,7 +74,9 @@ static bool connected_to(const char *name)
 static void schedule_retry(int64_t now)
 {
     retry_at = now + backoff;
-    backoff = backoff < 16 ? backoff * 2 + 1 : 32;
+    unsigned cap = trial_until ? 4 : 32;
+    unsigned next = backoff * 2 + 1;
+    backoff = next < cap ? next : cap;
 }
 static void connect_wifi(const credentials_t *c, int64_t now)
 {
@@ -68,8 +88,10 @@ static void connect_wifi(const credentials_t *c, int64_t now)
     memcpy(w.sta.password, c->pass, strlen(c->pass));
     w.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     w.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    w.sta.failure_retry_cnt = 1;
+    w.sta.failure_retry_cnt = 2;
     w.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    w.sta.pmf_cfg.capable = true;
+    w.sta.pmf_cfg.required = false;
     w.sta.threshold.authmode = *c->pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &w);
     if (err != ESP_OK) {
@@ -77,6 +99,7 @@ static void connect_wifi(const credentials_t *c, int64_t now)
         schedule_retry(now);
         return;
     }
+    esp_wifi_set_max_tx_power(wifi_tx_power_qdbm);
     err = esp_wifi_connect();
     if (err == ESP_OK) {
         connecting = true;
@@ -518,6 +541,20 @@ esp_err_t gw_wifi_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &setup));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    esp_err_t tune_err = esp_wifi_set_country_code("CN", true);
+    if (tune_err != ESP_OK)
+        ESP_LOGW(TAG, "Cannot set Wi-Fi country: %s", esp_err_to_name(tune_err));
+    apply_bandwidth(WIFI_MODE_STA);
+    tune_err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (tune_err != ESP_OK)
+        ESP_LOGW(TAG, "Cannot disable Wi-Fi power save: %s", esp_err_to_name(tune_err));
+    tune_err = esp_wifi_set_max_tx_power(wifi_tx_power_qdbm);
+    if (tune_err != ESP_OK)
+        ESP_LOGW(TAG, "Cannot cap Wi-Fi TX power: %s", esp_err_to_name(tune_err));
+    int8_t actual_power = 0;
+    if (esp_wifi_get_max_tx_power(&actual_power) == ESP_OK && actual_power >= 0)
+        ESP_LOGI(TAG, "Wi-Fi radio ready: CN(1-13), HT20, PS=none, max_tx=%d.%02d dBm",
+                 (int)(actual_power / 4), (int)((actual_power % 4) * 25));
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(hostname);
         mdns_service_add(NULL, "_https", "_tcp", 443, NULL, 0);
