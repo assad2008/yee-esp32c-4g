@@ -2,11 +2,15 @@
 #include "basic.h"
 #include "cloud_client.h"
 #include "config_store.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_https_server.h"
+#include "esp_image_format.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "mailbox.h"
@@ -24,6 +28,8 @@ static char ap_nonce[33], request_id[21];
 static const char *base = "/api/v1";
 static httpd_handle_t http_server;
 static SemaphoreHandle_t web_lock;
+static int running_image_length(void);
+static int cpu_load_percent(void);
 bool web_is_http(httpd_req_t *r) { return r->handle == http_server; }
 void gw_web_auth_init(void)
 {
@@ -466,6 +472,20 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         setnum(*out, "free_heap", esp_get_free_heap_size());
         setnum(*out, "min_heap", esp_get_minimum_free_heap_size());
         setnum(*out, "last_cloud_ack_at", cloud_last_ack());
+        setnum(*out, "now", utc_now());
+        setnum(*out, "uptime", monotime());
+        setnum(*out, "cpu_percent", cpu_load_percent());
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        if (running) {
+            setstr(*out, "app_partition", running->label);
+            setnum(*out, "app_partition_size", running->size);
+        }
+        int image = running_image_length();
+        if (image > 0)
+            setnum(*out, "app_image_size", image);
+        uint32_t flash_size = 0;
+        if (esp_flash_get_size(NULL, &flash_size) == ESP_OK)
+            setnum(*out, "flash_size", flash_size);
         setstr(*out, "firmware", "1.0.0");
         setstr(*out, "ui_version", "0.1.0");
         return 200;
@@ -677,6 +697,61 @@ static esp_err_t verify_assets(httpd_req_t *r)
     esp_err_t e = size > 0 && size < 3600 ? httpd_resp_send(r, page, size) : ESP_FAIL;
     free(page);
     return e;
+}
+static int running_image_length(void)
+{
+    static bool known;
+    static int length = -1;
+    if (known)
+        return length;
+    const esp_partition_t *part = esp_ota_get_running_partition();
+    if (part) {
+        const esp_partition_pos_t pos = {.offset = part->address, .size = part->size};
+        esp_image_metadata_t meta;
+        if (esp_image_get_metadata(&pos, &meta) == ESP_OK)
+            length = (int)meta.image_len;
+    }
+    known = true;
+    return length;
+}
+static int cpu_load_percent(void)
+{
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    UBaseType_t capacity = uxTaskGetNumberOfTasks() + 2;
+    TaskStatus_t *tasks = malloc(capacity * sizeof(*tasks));
+    if (!tasks)
+        return -1;
+    configRUN_TIME_COUNTER_TYPE total = 0, idle = 0;
+    UBaseType_t count = uxTaskGetSystemState(tasks, capacity, &total);
+    for (UBaseType_t i = 0; i < count; i++)
+        if (tasks[i].pcTaskName && !strncmp(tasks[i].pcTaskName, "IDLE", 4))
+            idle += tasks[i].ulRunTimeCounter;
+    free(tasks);
+    if (!total || idle > total)
+        return -1;
+    static configRUN_TIME_COUNTER_TYPE previous_total, previous_idle;
+    static int64_t previous_time;
+    static int cached = -1;
+    int64_t now = monotime();
+    if (previous_total && now > previous_time) {
+        if (total > previous_total && idle >= previous_idle) {
+            uint64_t elapsed = (uint64_t)(total - previous_total);
+            uint64_t idle_elapsed = (uint64_t)(idle - previous_idle);
+            cached = idle_elapsed > elapsed ? 0
+                                            : (int)((elapsed - idle_elapsed) * 100 / elapsed);
+        }
+        previous_total = total;
+        previous_idle = idle;
+        previous_time = now;
+    }
+    if (cached < 0) {
+        uint64_t total64 = total, idle64 = idle;
+        cached = (int)((total64 - idle64) * 100 / total64);
+    }
+    return cached > 100 ? 100 : cached;
+#else
+    return -1;
+#endif
 }
 static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
 {

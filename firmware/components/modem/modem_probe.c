@@ -51,6 +51,8 @@ static void slot_result(slot_t slot, const char *reason)
     records_unlock();
 }
 static char bank[3] = "SM", listed_bank[3], seen_card[32], model[64], revision[64];
+static char cell_operator[32];
+static int cell_act = -1, cell_reg_state = -1, cell_attached = -1;
 static bool identified, scan_complete;
 static uint8_t seen_slots[128];
 void gw_modem_identity(cJSON *out)
@@ -65,6 +67,10 @@ void gw_modem_identity(cJSON *out)
     }
     setstr(out, "model", model);
     setstr(out, "revision", revision);
+    setstr(out, "cell_operator", cell_operator);
+    setnum(out, "cell_act", cell_act);
+    setnum(out, "cell_reg", cell_reg_state);
+    setnum(out, "cell_attached", cell_attached);
     if (modem_handle)
         setnum(out, "modem_stack_free", uxTaskGetStackHighWaterMark(modem_handle));
     if (store_handle)
@@ -270,6 +276,12 @@ static bool command(const char *s, const char *prefix, int ms)
 {
     return command_with_line(s, prefix, ms, prefix != NULL);
 }
+static bool optional_command(const char *s, const char *prefix, int ms)
+{
+    result = (result_t){.prefix = prefix, .mr = -1};
+    return write_uart(s, strlen(s)) && write_uart("\r", 1) && wait_response(ms, false) &&
+           *result.line;
+}
 static void resync(void *unused)
 {
     synchronized = false;
@@ -320,8 +332,8 @@ static bool direct_mode(void)
 }
 static void poll_radio(void)
 {
-    char id[32] = "";
-    int signal = -1, mode = 0, reg = 0;
+    char id[32] = "", op[32] = "";
+    int signal = -1, reg = -1, act = -1, attached = -1;
     resync(NULL);
     gw_status_set(GW_MODEM_RESPONDING, synchronized);
     ready = false;
@@ -375,8 +387,39 @@ static void poll_radio(void)
         nslots = 0;
         next_poll = 0;
     }
-    if (command("AT+CEREG?", "+CEREG:", 2000))
-        sscanf(result.line, "+CEREG: %d,%d", &mode, &reg);
+    if (command("AT+CEREG?", "+CEREG:", 2000)) {
+        int n = 0;
+        if (sscanf(result.line, "+CEREG: %d,%d", &n, &reg) != 2)
+            reg = -1;
+        int commas = 0;
+        for (const char *q = result.line; *q; q++)
+            if (*q == ',') commas++;
+        if (commas >= 4) {
+            const char *q = strrchr(result.line, ',');
+            if (q && q[1] >= '0' && q[1] <= '9')
+                act = atoi(q + 1);
+        }
+    }
+    if ((reg == 1 || reg == 5) && optional_command("AT+COPS?", "+COPS:", 3000)) {
+        const char *q = strchr(result.line, '"');
+        if (q) {
+            const char *e = strchr(q + 1, '"');
+            if (e) {
+                size_t len = (size_t)(e - q - 1);
+                if (len >= sizeof(op)) len = sizeof(op) - 1;
+                memcpy(op, q + 1, len);
+                op[len] = 0;
+                const char *comma = strchr(e + 1, ',');
+                if (comma && comma[1] >= '0' && comma[1] <= '9')
+                    act = atoi(comma + 1);
+            }
+        }
+    }
+    if (optional_command("AT+CGATT?", "+CGATT:", 2000)) {
+        int value = -1;
+        if (sscanf(result.line, "+CGATT: %d", &value) == 1)
+            attached = value;
+    }
     if (command("AT+CSQ", "+CSQ:", 2000))
         sscanf(result.line, "+CSQ: %d", &signal);
     pdu = command("AT+CMGF=0", NULL, 2000) && command("AT+CMGF?", "+CMGF:", 2000) &&
@@ -394,6 +437,12 @@ done:
     strcpy(seen_card, id);
     bool registered = reg == 1 || reg == 5;
     __atomic_store_n(&cellular_registered, registered && synchronized, __ATOMIC_RELAXED);
+    records_lock();
+    snprintf(cell_operator, sizeof(cell_operator), "%s", op);
+    cell_act = act;
+    cell_reg_state = reg;
+    cell_attached = attached;
+    records_unlock();
     modem_work_t w = {.kind = UPDATE_RADIO,
                       .sim = id,
                       .registered = registered,

@@ -22,6 +22,18 @@ paths:
                   rx_reason: {type: string}
                   rx_description: {type: string}
                   rx_slot_error: {type: string}
+                  cell_operator: {type: string}
+                  cell_act: {type: integer, description: 3GPP AcT，7 表示 LTE}
+                  cell_reg: {type: integer, description: CEREG 状态，5 表示漫游}
+                  cell_attached: {type: integer, description: 1 已附着，0 未附着，-1 未知}
+                  now: {type: integer, description: 当前设备 Unix 秒，0 表示尚未校时}
+                  uptime: {type: integer, description: 本次启动后的秒数}
+                  time_trusted: {type: boolean, description: 系统时间是否已达到可用于业务的有效值}
+                  cpu_percent: {type: integer, minimum: -1, maximum: 100, description: 最近统计窗口的 CPU 占用百分比，-1 表示不可用}
+                  flash_size: {type: integer, description: 物理 Flash 字节数}
+                  app_partition: {type: string, description: 当前运行分区，例如 ota_0}
+                  app_partition_size: {type: integer, description: 当前应用分区字节数}
+                  app_image_size: {type: integer, description: 当前应用镜像实际字节数}
                   cloud_status: {type: string}
                   cloud_transport: {type: string, enum: [none, wifi, cellular]}
                   cloud_last_error: {type: string}

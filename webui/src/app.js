@@ -245,6 +245,19 @@
       s.signal >= 0 && s.signal <= 31 ? Math.ceil((s.signal / 31) * 5) : 0;
     const metric = (destination, i, label, n) =>
       `<button class="metric" data-open="${destination}"><header>${icon(i)}${label}</header><strong>${num(n)}</strong></button>`;
+    const mode = cellModes[s.cell_act] || (s.cell_registered ? "已注册" : "—");
+    const state = cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "待注册");
+    const attached = s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—";
+    const dbm = Number.isFinite(s.signal) && s.signal >= 0 && s.signal <= 31
+      ? -113 + s.signal * 2 : null;
+    const signal = dbm === null ? "未知" : `CSQ ${s.signal} · ${dbm} dBm`;
+    const transport = { wifi: "Wi-Fi", cellular: "蜂窝网络" }[s.cloud_transport];
+    const cloud = word(s.cloud_status) + (transport ? " · " + transport : "");
+    const flashPercent = Number(s.app_partition_size) > 0 && Number(s.app_image_size) > 0
+      ? Math.round((s.app_image_size / s.app_partition_size) * 100) : null;
+    const appUse = flashPercent === null
+      ? "未知"
+      : `${sizeText(s.app_image_size)} / ${sizeText(s.app_partition_size)}（${flashPercent}%）`;
     return (
       title("设备概览", "查看短信收发、局域网与云同步状态。",
         button("compose", icon("write") + " 写短信", "primary")) +
@@ -254,8 +267,12 @@
       <div>${tag(s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪", s.sms_tx_ready ? "good" : "wait")}
       <p>${esc(s.network?.ssid || "Wi-Fi 未连接")}<small>${esc(s.network?.ip || "尚未取得 IP")}</small></p></div>
       <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
-      ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("蜂窝网络", s.cell_registered ? "已注册" : "待注册")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", word(s.cloud_status))}
-      <a class="panel-link" href="/diagnostics" data-route>查看设备诊断 →</a></section></div></div>`
+      ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("运营商", s.cell_operator || "未识别")}${kv("网络制式", mode)}${kv("注册状态", state)}${kv("数据附着", attached)}${kv("信号强度", signal)}${kv("通信模组", s.modem_responding ? (s.model || "在线") : "无应答")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", cloud)}
+      <a class="panel-link" href="/diagnostics" data-route>查看设备诊断 →</a></section></div></div>
+      <section class="panel runtime-panel">${heading("运行状态")}<div class="cols">
+      <div>${kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时")}${kv("时间同步", s.time_trusted ? "已完成" : "未完成")}${kv("运行时长", uptimeText(s.uptime))}${kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—")}${kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执")}${kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—")}${kv("固件 / UI", `${s.firmware || "—"} / ${s.ui_version || "—"}`)}</div>
+      <div>${kv("应用占用", appUse)}${kv("Flash 总容量", sizeText(s.flash_size))}${kv("运行分区", s.app_partition || "—")}${kv("可用堆 / 最低堆", `${sizeText(s.free_heap)} / ${sizeText(s.min_heap)}`)}${kv("最大连续可用块", sizeText(s.largest_free_block))}</div>
+      </div></section>`
     );
   }
   function listPage(box, selected = null) {
@@ -387,7 +404,46 @@
     return Number.isFinite(bytes) && Number.isFinite(total)
       ? (bytes / 1024).toFixed(1) + " / " + (total / 1024).toFixed(1) + " KiB" : "未知";
   }
+  const cellStates = {
+    0: "未注册",
+    1: "已注册（本地）",
+    2: "正在搜索",
+    3: "注册被拒绝",
+    4: "状态未知",
+    5: "已注册（漫游）",
+  };
+  const cellModes = {
+    0: "GSM",
+    1: "GSM Compact",
+    2: "WCDMA（3G）",
+    3: "GERAN",
+    4: "WCDMA HSDPA",
+    5: "WCDMA HSUPA",
+    6: "WCDMA HSPA+",
+    7: "LTE（4G）",
+    8: "EC-GSM-IoT",
+    9: "NB-IoT",
+    10: "5G NR",
+  };
+  function sizeText(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return "未知";
+    return n >= 1048576
+      ? (n / 1048576).toFixed(2) + " MiB"
+      : Math.round(n / 1024) + " KiB";
+  }
+  function uptimeText(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    const days = Math.floor(n / 86400),
+      hours = Math.floor((n % 86400) / 3600),
+      minutes = Math.floor((n % 3600) / 60);
+    return days ? `${days} 天 ${hours} 小时` : hours ? `${hours} 小时 ${minutes} 分` : `${minutes} 分钟`;
+  }
   function diagnostics(s, logs) {
+    const flash = Number(s.app_partition_size) > 0 && Number(s.app_image_size) > 0
+      ? `${sizeText(s.app_image_size)} / ${sizeText(s.app_partition_size)}（${Math.round((s.app_image_size / s.app_partition_size) * 100)}%）`
+      : "未知";
     return (
       title(
         "设备诊断",
@@ -397,6 +453,7 @@
       `<div class="cols">${section(
         "运行状态",
         kv("固件版本", s.firmware) +
+          kv("界面版本", s.ui_version || "—") +
           kv("模组型号", s.model || "尚未识别") +
           kv("模组固件", s.revision || "尚未识别") +
           kv("模组通信", s.modem_responding ? "有应答" : "无应答") +
@@ -405,8 +462,15 @@
           (s.rx_blocked_slots ? kv("模组待补读", s.rx_blocked_slots + " 个已记录槽位 · " + s.rx_slot_description) : "") +
           kv("直报丢失计数", s.rx_direct_lost ?? "—") +
           kv("发件通道", s.sms_tx_ready ? "就绪" : "待就绪") +
+          kv("运营商", s.cell_operator || "未识别") +
+          kv("网络制式", cellModes[s.cell_act] || "—") +
+          kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
+          kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
           kv("蜂窝信号 CSQ", s.signal === 99 ? "未知" : s.signal) +
-          kv("系统时间", s.time_trusted ? "已校时" : "等待校时") +
+          kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时") +
+          kv("运行时长", uptimeText(s.uptime)) +
+          kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—") +
+          kv("应用占用", flash) +
           kv(
             "最大连续可用堆",
             num(Math.floor((s.largest_free_block || 0) / 1024), " KiB"),
@@ -778,6 +842,8 @@
           x?.network?.ip,
           x?.signal, x?.rx_reason, x?.rx_blocked_slots, x?.cloud_status, x?.cloud_error_at,
           x?.storage_free_bytes, x?.rx_direct_lost,
+          x?.cell_operator, x?.cell_act, x?.cell_reg, x?.cell_attached, x?.time_trusted,
+          app.page === "home" ? x?.now : null,
         ].join("|");
       if (relevant(app.status) !== relevant(s)) await render();
     } catch {

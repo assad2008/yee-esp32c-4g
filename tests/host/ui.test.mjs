@@ -58,6 +58,11 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         cloud_last_error: "token_rejected", cloud_last_http: 401, cloud_error_description: "上报令牌无效",
         signal: 23,
         unread: 1,
+        cell_operator: "中国移动", cell_act: 7, cell_reg: 1, cell_attached: 1,
+        now: 1760000000, uptime: 3720, time_trusted: true, cpu_percent: 8,
+        flash_size: 4 * 1024 * 1024, app_partition: "ota_0",
+        app_partition_size: 0x1a0000, app_image_size: 1280 * 1024,
+        free_heap: 86000, min_heap: 68000, largest_free_block: 46000,
       };
     else if (p.includes("admin/settings")) {
       if (options?.method === "PATCH") {
@@ -146,6 +151,8 @@ test("board views use real route shapes and render message bodies as text", asyn
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(ui.entries, [["replace", "/home"]]);
   assert.match(ui.root.innerHTML, /短信通道已就绪/);
+  assert.match(ui.root.innerHTML, /LTE（4G）/);
+  assert.match(ui.root.innerHTML, /已注册（本地）/);
   assert.match(ui.root.innerHTML, /&lt;img/);
   assert.match(ui.root.innerHTML, /href="\/inbox"/);
   assert.doesNotMatch(ui.root.innerHTML, /href="#/);
@@ -197,7 +204,7 @@ test("diagnostics shows a retained slot, physical capacity and the cloud failure
   const ui = mount();
   await new Promise(r => setImmediate(r));
   await ui.go("diagnostics");
-  for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401"])
+  for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "CPU 占用", "应用占用"])
     assert.ok(ui.root.innerHTML.includes(label), label);
 });
 test("cloud history works without a board, and presents no send controls", async () => {
