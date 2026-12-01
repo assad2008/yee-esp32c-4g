@@ -5,6 +5,7 @@
 /tests/host/build/
 /webui/dist/
 /cloud/.wrangler/
+/.wrangler/
 /cloud/wrangler.jsonc
 /cloud/.dev.vars*
 /deploy/tunnel/config.yml

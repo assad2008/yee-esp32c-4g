@@ -9,6 +9,8 @@ const source = await readFile(
 function mount({ mode = "", authenticated = true, claimed = true, path = "/" } = {}) {
   const callbacks = {},
     reads = [],
+    settings = { minute: 5, day: 50, history_url: "https://history.test/" },
+    patches = [],
     root = {
       dataset: { mode },
       innerHTML: "",
@@ -30,14 +32,19 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
   const location = address(path),
     entries = [],
     setPath = (path) => { location.href = address(path).href; },
-    doc = { querySelector: (s) => (s === "#app" ? root : null), hidden: false };
+    doc = {
+      querySelector: (s) => (s === "#app" ? root : null),
+      createElement: () => ({ remove() {} }),
+      body: { append() {} },
+      hidden: false,
+    };
   const win = {
     addEventListener(n, cb) {
       callbacks[n] = cb;
     },
     scrollTo() {},
   };
-  const respond = async (p) => {
+  const respond = async (p, options) => {
     reads.push(p);
     let v;
     if (p === "/api/v1/session")
@@ -52,8 +59,13 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         signal: 23,
         unread: 1,
       };
-    else if (p.includes("admin/settings"))
-      v = { minute: 5, day: 50, history_url: "https://history.test/" };
+    else if (p.includes("admin/settings")) {
+      if (options?.method === "PATCH") {
+        patches.push(JSON.parse(options.body));
+        Object.assign(settings, patches.at(-1));
+      }
+      v = settings;
+    }
     else if (p.includes("admin/keys") || p.includes("diagnostics/audit"))
       v = [];
     else if (p.includes("/inbox/")) v = item;
@@ -77,10 +89,13 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     },
     window: win,
     fetch: respond,
+    FormData: class {
+      constructor(form) { return Object.entries(form.values); }
+    },
     AbortSignal,
     URLSearchParams,
     crypto,
-    setTimeout,
+    setTimeout: (...args) => setTimeout(...args).unref(),
     clearTimeout,
     setInterval() {},
     console,
@@ -90,6 +105,13 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     reads,
     location,
     entries,
+    patches,
+    async saveCellular(value) {
+      await callbacks.submit({
+        preventDefault() {},
+        target: { id: "cloud-sync", dataset: {}, values: { allow_cellular_sync: value }, querySelector: () => null },
+      });
+    },
     async go(route) {
       setPath("/" + route);
       callbacks.popstate();
@@ -107,6 +129,18 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     },
   };
 }
+test("cellular sync defaults to off and saves a boolean in administrator settings", async () => {
+  const ui = mount({ path: "/settings" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /<option value="no" selected>关闭/);
+  await ui.saveCellular("yes");
+  await ui.go("settings");
+  assert.match(ui.root.innerHTML, /<option value="yes" selected>开启/);
+  await ui.saveCellular("no");
+  await ui.go("settings");
+  assert.match(ui.root.innerHTML, /<option value="no" selected>关闭/);
+  assert.deepEqual(ui.patches, [{ allow_cellular_sync: true }, { allow_cellular_sync: false }]);
+});
 test("board views use real route shapes and render message bodies as text", async () => {
   const ui = mount();
   await new Promise((r) => setImmediate(r));

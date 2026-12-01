@@ -1,6 +1,6 @@
 # YeeESP32C4G 短信网关
 
-基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地；配置 Cloudflare Worker 和 D1 后，外网恢复时会补传待同步的来信。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
+基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地。配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。管理员可在「系统设置 → 云同步」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
 
 ## 开始使用
 

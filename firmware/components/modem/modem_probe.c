@@ -1,10 +1,12 @@
 #include "modem_probe.h"
 #include "at_stream.h"
+#include "cellular_at.h"
 #include "receive_mode.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mailbox.h"
 #include "runtime_status.h"
@@ -20,6 +22,11 @@ static const gw_board_profile_t *hw;
 static gw_at_stream_t stream;
 static QueueHandle_t uart_events;
 static TaskHandle_t modem_handle, store_handle;
+static QueueHandle_t cellular_queue;
+static SemaphoreHandle_t cellular_done;
+static bool cellular_registered, cellular_open, cellular_disconnected;
+static int cellular_open_result = -1;
+static char cellular_time_line[40];
 static slot_t slots[32];
 static unsigned nslots;
 static int first_listed;
@@ -77,7 +84,7 @@ static void direct_loss(unsigned count)
 static void rx_error(void) { __atomic_fetch_add(&lost, 1, __ATOMIC_RELAXED); }
 typedef struct {
     const char *prefix;
-    char line[128], pdu[512], error[64];
+    char line[512], pdu[512], error[64];
     bool ok, prompt, failed, read_pdu;
     int mr;
 } result_t;
@@ -128,6 +135,15 @@ static void on_line(gw_at_kind_t k, const char *line, void *unused)
         next_poll = 0;
         rx_error();
         break;
+    case GW_AT_CELLULAR_URC:
+        if (sscanf(line, "+MIPOPEN: 0,%d", &index) == 1)
+            cellular_open_result = index;
+        if (!strncmp(line, "+MIPURC: \"disconn\",0,", sizeof("+MIPURC: \"disconn\",0,") - 1) ||
+            !strncmp(line, "+MIPURC: \"drop\",0,", sizeof("+MIPURC: \"drop\",0,") - 1))
+            cellular_disconnected = true;
+        if (!strncmp(line, "+MNTP:", 6))
+            snprintf(cellular_time_line, sizeof(cellular_time_line), "%.39s", line);
+        break;
     case GW_AT_LINE:
         if (result.read_pdu) {
             result.read_pdu = false;
@@ -143,7 +159,7 @@ static void on_line(gw_at_kind_t k, const char *line, void *unused)
                 seen_slots[index / 8] |= 1u << (index % 8);
         }
         if (result.prefix && !strncmp(line, result.prefix, strlen(result.prefix)))
-            snprintf(result.line, sizeof(result.line), "%.127s", line);
+            snprintf(result.line, sizeof(result.line), "%s", line);
         break;
     default:
         break;
@@ -239,15 +255,20 @@ static bool wait_response(int ms, bool prompt)
     while (!result.failed && !(prompt ? result.prompt : result.ok) &&
            xTaskGetTickCount() - start < pdMS_TO_TICKS(ms))
         read_uart(30);
-    return !result.failed && (prompt ? result.prompt : result.ok) && (!result.prefix || *result.line);
+    return !result.failed && (prompt ? result.prompt : result.ok);
 }
-static bool command(const char *s, const char *prefix, int ms)
+static bool command_with_line(const char *s, const char *prefix, int ms, bool required)
 {
     result = (result_t){.prefix = prefix, .mr = -1};
-    bool ok = write_uart(s, strlen(s)) && write_uart("\r", 1) && wait_response(ms, false);
+    bool ok = write_uart(s, strlen(s)) && write_uart("\r", 1) && wait_response(ms, false) &&
+              (!required || *result.line);
     if (!ok && !result.failed)
         synchronized = false;
     return ok;
+}
+static bool command(const char *s, const char *prefix, int ms)
+{
+    return command_with_line(s, prefix, ms, prefix != NULL);
 }
 static void resync(void *unused)
 {
@@ -371,9 +392,11 @@ static void poll_radio(void)
     ready = pdu && synchronized;
 done:
     strcpy(seen_card, id);
+    bool registered = reg == 1 || reg == 5;
+    __atomic_store_n(&cellular_registered, registered && synchronized, __ATOMIC_RELAXED);
     modem_work_t w = {.kind = UPDATE_RADIO,
                       .sim = id,
-                      .registered = reg == 1 || reg == 5,
+                      .registered = registered,
                       .pdu_ready = ready,
                       .rx_mode = rx,
                       .signal = signal};
@@ -495,27 +518,186 @@ static void send_next(void)
     free(p);
     cJSON_Delete(r);
 }
+static void store_directs(void)
+{
+    while (ndirect) {
+        if (store_incoming(directs[0], "direct"))
+            direct_loss(1);
+        memmove(directs, directs + 1, --ndirect * sizeof(*directs));
+    }
+}
+
+typedef enum { CELL_OPEN, CELL_SEND, CELL_READ, CELL_CLOSE, CELL_TIME } cellular_action_t;
+typedef struct {
+    cellular_action_t action;
+    const char *host;
+    uint16_t port;
+    const unsigned char *send;
+    unsigned char *receive;
+    size_t length;
+    int result;
+    time_t time;
+} cellular_work_t;
+
+// Keep the hexadecimal AT response within the line parser's 512-byte buffer.
+enum { CELLULAR_CHUNK_BYTES = 230 };
+
+static void close_cellular_socket(void)
+{
+    cellular_open = false;
+    if (!synchronized)
+        resync(NULL);
+    if (synchronized)
+        command("AT+MIPCLOSE=0", NULL, 2000);
+}
+
+static bool open_cellular_socket(const char *host, uint16_t port)
+{
+    if (cellular_open || !synchronized || !gw_modem_cellular_ready())
+        return false;
+    char cmd[212];
+    int n = snprintf(cmd, sizeof(cmd), "AT+MIPOPEN=0,\"TCP\",\"%s\",%u,12,2", host, (unsigned)port);
+    if (n < 0 || (size_t)n >= sizeof(cmd) ||
+        !command("AT+MIPCFG=\"encoding\",0,1,1", NULL, 2000) ||
+        !command("AT+MIPCFG=\"autofree\",0,1", NULL, 2000))
+        return false;
+    cellular_disconnected = false;
+    cellular_open_result = -1;
+    if (command(cmd, NULL, 2000)) {
+        int64_t deadline = monotime() + 14;
+        while (synchronized && cellular_open_result < 0 && monotime() < deadline) {
+            read_uart(30);
+            store_directs();
+        }
+        cellular_open = synchronized && cellular_open_result == 0 && !cellular_disconnected;
+    }
+    if (!cellular_open)
+        close_cellular_socket();
+    return cellular_open;
+}
+
+static int send_cellular_bytes(const unsigned char *bytes, size_t length)
+{
+    if (!synchronized || cellular_disconnected)
+        return -1;
+    if (length > CELLULAR_CHUNK_BYTES)
+        length = CELLULAR_CHUNK_BYTES;
+    char hex[CELLULAR_CHUNK_BYTES * 2 + 1], cmd[sizeof(hex) + 32];
+    hex_bytes(hex, bytes, length);
+    snprintf(cmd, sizeof(cmd), "AT+MIPSEND=0,%u,\"%s\"", (unsigned)length, hex);
+    int sent;
+    if (!command(cmd, "+MIPSEND:", 2000) || sscanf(result.line, "+MIPSEND: 0,%d", &sent) != 1 ||
+        sent <= 0 || (size_t)sent > length)
+        return -1;
+    return sent;
+}
+
+static int read_cellular_bytes(unsigned char *bytes, size_t length)
+{
+    if (!synchronized)
+        return -1;
+    if (length > CELLULAR_CHUNK_BYTES)
+        length = CELLULAR_CHUNK_BYTES;
+    char cmd[32];
+    snprintf(cmd, sizeof(cmd), "AT+MIPRD=0,%u", (unsigned)length);
+    if (!command_with_line(cmd, "+MIPRD:", 2000, false))
+        return -1;
+    int count = gw_cellular_decode_read(result.line, bytes, length);
+    return !count && cellular_disconnected ? -1 : count;
+}
+
+static time_t cellular_network_time(void)
+{
+    if (!synchronized || !gw_modem_cellular_ready())
+        return 0;
+    *cellular_time_line = 0;
+    if (!command("AT+MNTP=\"pool.ntp.org\",123,0,12", NULL, 2000))
+        return 0;
+    int64_t deadline = monotime() + 14;
+    while (synchronized && !*cellular_time_line && monotime() < deadline) {
+        read_uart(30);
+        store_directs();
+    }
+    return gw_cellular_parse_ntp(cellular_time_line);
+}
+
+static void run_cellular_work(void)
+{
+    cellular_work_t *w;
+    if (xQueueReceive(cellular_queue, &w, 0) != pdTRUE)
+        return;
+    switch (w->action) {
+    case CELL_OPEN: w->result = open_cellular_socket(w->host, w->port); break;
+    case CELL_SEND: w->result = cellular_open ? send_cellular_bytes(w->send, w->length) : -1; break;
+    case CELL_READ: w->result = cellular_open ? read_cellular_bytes(w->receive, w->length) : -1; break;
+    case CELL_CLOSE: if (cellular_open) close_cellular_socket(); break;
+    case CELL_TIME: w->time = cellular_network_time(); break;
+    }
+    xSemaphoreGive(cellular_done);
+}
+
+static bool request_cellular_work(cellular_work_t *w)
+{
+    if (!cellular_queue || xQueueSend(cellular_queue, &w, 0) != pdPASS)
+        return false;
+    return xSemaphoreTake(cellular_done, portMAX_DELAY) == pdTRUE;
+}
+
+bool gw_modem_cellular_ready(void)
+{
+    return __atomic_load_n(&cellular_registered, __ATOMIC_RELAXED);
+}
+
+bool gw_modem_cellular_open(const char *host, uint16_t port)
+{
+    cellular_work_t w = {.action = CELL_OPEN, .host = host, .port = port};
+    return request_cellular_work(&w) && w.result;
+}
+
+int gw_modem_cellular_send(const unsigned char *data, size_t length)
+{
+    if (!length) return 0;
+    cellular_work_t w = {.action = CELL_SEND, .send = data, .length = length};
+    return request_cellular_work(&w) ? w.result : -1;
+}
+
+int gw_modem_cellular_read(unsigned char *data, size_t length)
+{
+    if (!length) return 0;
+    cellular_work_t w = {.action = CELL_READ, .receive = data, .length = length};
+    return request_cellular_work(&w) ? w.result : -1;
+}
+
+void gw_modem_cellular_close(void)
+{
+    cellular_work_t w = {.action = CELL_CLOSE};
+    request_cellular_work(&w);
+}
+
+time_t gw_modem_cellular_time(void)
+{
+    cellular_work_t w = {.action = CELL_TIME};
+    return request_cellular_work(&w) ? w.time : 0;
+}
+
 static void run_probe(void *arg)
 {
     hw = arg;
     vTaskDelay(pdMS_TO_TICKS(1500));
     for (;;) {
-        if (__atomic_exchange_n(&requested, 0, __ATOMIC_RELAXED) || monotime() >= next_poll ||
-            !synchronized)
+        if (!cellular_open && (__atomic_exchange_n(&requested, 0, __ATOMIC_RELAXED) ||
+                              monotime() >= next_poll || !synchronized))
             poll_radio();
         if (ready && synchronized && nslots) {
             slot_t s = slots[0];
             memmove(slots, slots + 1, --nslots * sizeof(*slots));
             read_slot(s);
         }
-        while (ndirect) {
-            if (store_incoming(directs[0], "direct"))
-                direct_loss(1);
-            memmove(directs, directs + 1, --ndirect * sizeof(*directs));
-        }
-        if (ready && synchronized)
+        store_directs();
+        run_cellular_work();
+        if (!cellular_open && ready && synchronized)
             send_next();
-        read_uart(250);
+        read_uart(cellular_open ? 20 : 250);
     }
 }
 esp_err_t gw_modem_probe_start(const gw_board_profile_t *board)
@@ -541,19 +723,23 @@ esp_err_t gw_modem_probe_start(const gw_board_profile_t *board)
     if (err != ESP_OK)
         return err;
     storage_queue = xQueueCreate(1, sizeof(modem_work_t *));
-    if (!storage_queue ||
+    cellular_queue = xQueueCreate(1, sizeof(cellular_work_t *));
+    cellular_done = xSemaphoreCreateBinary();
+    if (!storage_queue || !cellular_queue || !cellular_done ||
         xTaskCreate(storage_worker, "gw_sms_store", 6144, NULL, 4, &store_handle) != pdPASS) {
-        if (storage_queue)
-            vQueueDelete(storage_queue);
-        uart_driver_delete(board->modem_uart);
-        return ESP_ERR_NO_MEM;
+        goto fail;
     }
     if (xTaskCreate(run_probe, "gw_modem", 8192, (void *)board, 6, &modem_handle) != pdPASS) {
         vTaskDelete(store_handle);
         store_handle = NULL;
-        vQueueDelete(storage_queue);
-        uart_driver_delete(board->modem_uart);
-        return ESP_ERR_NO_MEM;
+        goto fail;
     }
     return ESP_OK;
+fail:
+    if (storage_queue) vQueueDelete(storage_queue);
+    if (cellular_queue) vQueueDelete(cellular_queue);
+    if (cellular_done) vSemaphoreDelete(cellular_done);
+    cellular_queue = NULL;
+    uart_driver_delete(board->modem_uart);
+    return ESP_ERR_NO_MEM;
 }

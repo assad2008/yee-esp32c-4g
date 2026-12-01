@@ -23,6 +23,7 @@ paths:
                   rx_description: {type: string}
                   rx_slot_error: {type: string}
                   cloud_status: {type: string}
+                  cloud_transport: {type: string, enum: [none, wifi, cellular]}
                   cloud_last_error: {type: string}
                   cloud_error_message_id: {type: string}
                   rx_blocked_slots: {type: integer}
@@ -533,16 +534,22 @@ paths:
           type: string
   /api/v1/admin/settings:
     get:
-      summary: 读取限额、UTC 偏移和前端配置
+      summary: 读取限额、UTC 偏移、前端配置和蜂窝同步开关
       security:
       - adminSession: []
       responses:
         '200':
           description: 操作成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allow_cellular_sync: {type: boolean, default: false}
         '403':
           description: 凭据或权限不符
     patch:
-      summary: 保存限额、显示时区，或完成资源切换
+      summary: 保存限额、显示时区、蜂窝同步开关，或完成资源切换
       security:
       - adminSession: []
       responses:
@@ -571,6 +578,9 @@ paths:
                   type: string
                 reset_assets:
                   type: boolean
+                allow_cellular_sync:
+                  type: boolean
+                  description: 允许在 Wi-Fi 未取得 IP 时通过 SIM 卡流量同步。独立提交此字段。
       parameters:
       - name: X-CSRF-Token
         in: header

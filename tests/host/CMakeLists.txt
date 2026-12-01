@@ -5,6 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(COMPONENTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../firmware/components")
 add_executable(gateway_core_test core_test.c
     "${COMPONENTS_DIR}/modem/at_stream.c"
+    "${COMPONENTS_DIR}/modem/cellular_at.c"
     "${COMPONENTS_DIR}/modem/receive_mode.c"
     "${COMPONENTS_DIR}/sms/send_part.c"
     "${COMPONENTS_DIR}/storage/journal_frame.c"

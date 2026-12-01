@@ -1,4 +1,5 @@
 #include "cloud_client.h"
+#include "cellular_https.h"
 #include "config_store.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
@@ -8,13 +9,31 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mailbox.h"
+#include "modem_probe.h"
 #include "runtime_status.h"
 #include "sync_receipt.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 static int ack;
 static const char *health = "unconfigured";
+static const char *transport = "none";
+static TaskHandle_t cloud_task;
+
+bool cloud_cellular_allowed(void)
+{
+    char value[2];
+    return gw_config_read("cellular_sync", value, sizeof(value)) == ESP_OK && value[0] == '1';
+}
+
+esp_err_t cloud_set_cellular_allowed(bool allowed)
+{
+    esp_err_t err = gw_config_write("cellular_sync", allowed ? "1" : "0");
+    if (err == ESP_OK && cloud_task)
+        xTaskNotifyGive(cloud_task);
+    return err;
+}
 int cloud_last_ack(void)
 {
     return __atomic_load_n(&ack, __ATOMIC_RELAXED);
@@ -36,6 +55,7 @@ static int64_t retry_until, failed_at;
 static char failed_message[33];
 void cloud_diagnostics(cJSON *out)
 {
+    setstr(out, "cloud_transport", __atomic_load_n(&transport, __ATOMIC_RELAXED));
     records_lock();
     setstr(out, "cloud_last_error", last_failure.error ? last_failure.error : "");
     setstr(out, "cloud_error_message_id", failed_message);
@@ -67,12 +87,26 @@ static esp_err_t event(esp_http_client_event_t *e)
     }
     return ESP_OK;
 }
-static cJSON *post(const char *base, const char *token, bool state, cJSON *body, attempt_t *attempt)
+static cJSON *post(const char *base, const char *token, bool state, bool cellular, cJSON *body, attempt_t *attempt)
 {
     char url[240], auth[290];
     snprintf(url, sizeof(url), "%s/device/v1/inbox%s", base, state ? "/state" : "");
     snprintf(auth, sizeof(auth), "Bearer %s", token);
     response_t r = {.attempt = attempt};
+    char *raw = cJSON_PrintUnformatted(body);
+    if (!raw) {
+        attempt->error = "local_memory";
+        return NULL;
+    }
+    if (cellular) {
+        const char *error = gw_cellular_https_post(url, auth, raw, r.bytes, sizeof(r.bytes),
+                                                  &attempt->http, &attempt->retry_after);
+        free(raw);
+        cJSON *result = error ? NULL : cJSON_ParseWithOpts(r.bytes, NULL, true);
+        attempt->error = error && attempt->http < 400 ? error :
+            gw_sync_http_error(attempt->http, strval(cJSON_GetObjectItem(result, "error"), "code"));
+        return result;
+    }
     esp_http_client_config_t cfg = {.url = url,
                                     .method = HTTP_METHOD_POST,
                                     .timeout_ms = 8000,
@@ -81,10 +115,9 @@ static cJSON *post(const char *base, const char *token, bool state, cJSON *body,
                                     .event_handler = event,
                                     .user_data = &r,
                                     .buffer_size = 1024};
-    char *raw = cJSON_PrintUnformatted(body);
     esp_http_client_handle_t h = esp_http_client_init(&cfg);
     cJSON *result = NULL;
-    if (h && raw) {
+    if (h) {
         esp_http_client_set_header(h, "Content-Type", "application/json");
         esp_http_client_set_header(h, "Authorization", auth);
         esp_http_client_set_post_field(h, raw, strlen(raw));
@@ -157,7 +190,8 @@ static cJSON *content(cJSON *r, const char *device, char hash[65])
     setnum(m, "parts_received", got);
     return m;
 }
-static bool sync_one(cJSON *r, const char *base, const char *device, const char *token, attempt_t *attempt)
+static bool sync_one(cJSON *r, const char *base, const char *device, const char *token, bool cellular,
+                     attempt_t *attempt)
 {
     bool state = flag(r, "deleted") || flag(r, "synced");
     const char *id = strval(r, "id");
@@ -181,7 +215,7 @@ static bool sync_one(cJSON *r, const char *base, const char *device, const char 
         attempt->error = "local_memory";
         return false;
     }
-    cJSON *res = post(base, token, state, m, attempt);
+    cJSON *res = post(base, token, state, cellular, m, attempt);
     int status = attempt->http;
     cJSON_Delete(m);
     bool ok = false;
@@ -235,13 +269,15 @@ static bool sync_one(cJSON *r, const char *base, const char *device, const char 
 static void sync_task(void *arg)
 {
     int cursor = 0, delay = 1;
-    int64_t reconcile = 0;
+    int64_t wifi_reconcile = 0, cellular_reconcile = 0, server_retry_at = 0;
     for (;;) {
         int64_t due = monotime() + delay;
         for (;;) {
             int64_t remaining = due - monotime();
             if (remaining <= 0) break;
-            vTaskDelay(pdMS_TO_TICKS((remaining > 30 ? 30 : remaining) * 1000));
+            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS((remaining > 30 ? 30 : remaining) * 1000)) &&
+                monotime() >= server_retry_at)
+                break;
         }
         records_lock();
         mailbox_collect();
@@ -255,12 +291,18 @@ static void sync_task(void *arg)
         snprintf(token, sizeof(token), "%s", strval(cfg, "token"));
         cJSON_Delete(cfg);
         if (!*device || !*token || strncmp(base, "https://", 8)) {
+            __atomic_store_n(&transport, "none", __ATOMIC_RELAXED);
             report("unconfigured");
             delay = 15;
             continue;
         }
-        if (!gw_status_get().wifi_has_ip || !utc_now()) {
-            report(gw_status_get().wifi_has_ip ? "waiting_clock" : "waiting_network");
+        bool wifi = gw_status_get().wifi_has_ip;
+        bool allowed = !wifi && cloud_cellular_allowed();
+        bool cellular = allowed && gw_modem_cellular_ready();
+        int64_t *reconcile = cellular ? &cellular_reconcile : &wifi_reconcile;
+        __atomic_store_n(&transport, wifi ? "wifi" : cellular ? "cellular" : "none", __ATOMIC_RELAXED);
+        if ((!wifi && !cellular) || (wifi && !utc_now())) {
+            report(wifi ? "waiting_clock" : allowed ? "waiting_cellular" : "waiting_network");
             delay = 5;
             continue;
         }
@@ -280,11 +322,11 @@ static void sync_task(void *arg)
                 continue;
             }
             if (flag(r, "dirty") || !flag(r, "synced") ||
-                (!flag(r, "deleted") && monotime() >= reconcile)) {
+                (!flag(r, "deleted") && monotime() >= *reconcile)) {
                 item = r;
                 cursor = (i + 1) % n;
                 if (flag(r, "synced") && !flag(r, "dirty"))
-                    reconcile = monotime() + 15;
+                    *reconcile = monotime() + (cellular ? 300 : 15);
                 break;
             }
             cJSON_Delete(r);
@@ -297,9 +339,31 @@ static void sync_task(void *arg)
             continue;
         }
         attempt_t attempt = {.error = "invalid_receipt"};
-        bool ok = sync_one(item, base, device, token, &attempt);
+        bool clock_ready = utc_now() != 0;
+        if (cellular && !clock_ready && (gw_status_get().wifi_has_ip || !cloud_cellular_allowed())) {
+            delay = 1;
+            cJSON_Delete(item);
+            continue;
+        }
+        if (cellular && !clock_ready) {
+            time_t now = gw_modem_cellular_time();
+            if (now && !utc_now()) {
+                struct timeval value = {.tv_sec = now};
+                settimeofday(&value, NULL);
+            }
+            clock_ready = utc_now() != 0;
+        }
+        if (!clock_ready)
+            attempt.error = "cellular_clock_failed";
+        bool ok = clock_ready && sync_one(item, base, device, token, cellular, &attempt);
+        if (!ok && !strcmp(attempt.error, "network_changed")) {
+            delay = 1;
+            cJSON_Delete(item);
+            continue;
+        }
         delay = ok ? 1 : delay < 60 ? delay * 2 : 120;
         if (!ok && attempt.retry_after > delay) delay = attempt.retry_after;
+        server_retry_at = !ok && attempt.retry_after > 0 ? monotime() + attempt.retry_after : 0;
         records_lock();
         retry_until = ok ? 0 : monotime() + delay;
         if (!ok) {
@@ -308,11 +372,11 @@ static void sync_task(void *arg)
             snprintf(failed_message, sizeof(failed_message), "%.32s", strval(item, "id"));
         }
         records_unlock();
-        report(ok ? "online" : "retrying");
+        report(ok ? "online" : clock_ready ? "retrying" : "waiting_clock");
         cJSON_Delete(item);
     }
 }
 void cloud_start(void)
 {
-    xTaskCreate(sync_task, "gw_cloud", 7168, NULL, 3, NULL);
+    xTaskCreate(sync_task, "gw_cloud", 8192, NULL, 3, &cloud_task);
 }

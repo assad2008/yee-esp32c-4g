@@ -1,4 +1,5 @@
 #include "at_stream.h"
+#include "cellular_at.h"
 #include "receive_mode.h"
 #include "storage_capacity.h"
 #include "journal_frame.h"
@@ -69,6 +70,22 @@ int gw_core_checks(void)
     gw_at_feed(&parser, (const uint8_t *)reports, sizeof(reports) - 1, collect, &t);
     CHECK(t.count == 4 && t.events[0] == GW_AT_REPORT_HEADER && t.events[1] == GW_AT_REPORT_PDU);
     CHECK(t.events[2] == GW_AT_DIRECT_HEADER && t.events[3] == GW_AT_INVALID_PDU);
+    const char cellular_lines[] = "+CMT: ,2\r\n+MIPURC: \"rtcp\",0,8,8\r\n+MIPRD: 0,0,2,0123\r\nA1B2\r\nOK\r\n";
+    const gw_at_kind_t cellular_events[] = {GW_AT_DIRECT_HEADER, GW_AT_CELLULAR_URC, GW_AT_LINE,
+                                            GW_AT_DIRECT_PDU, GW_AT_OK};
+    t = (trace_t){0};
+    gw_at_feed(&parser, (const uint8_t *)cellular_lines, sizeof(cellular_lines) - 1, collect, &t);
+    CHECK(t.count == 5 && memcmp(t.events, cellular_events, sizeof(cellular_events)) == 0);
+
+    CHECK(gw_at_sim_state("+CPIN: READY") == GW_SIM_READY);
+    CHECK(gw_at_sim_state("+CPIN:\tREADY \t") == GW_SIM_READY);
+    CHECK(gw_at_sim_state("+CPIN: SIM PIN") == GW_SIM_PIN_REQUIRED);
+    CHECK(gw_at_sim_state("+CPIN: SIM PUK") == GW_SIM_PUK_REQUIRED);
+    CHECK(gw_at_sim_state("+CPIN: SIM PIN2") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: SIM PUK2") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: NOT READY") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: ") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CME ERROR: 10") == GW_SIM_UNKNOWN);
 
     CHECK(gw_at_sim_state("+CPIN: READY") == GW_SIM_READY);
     CHECK(gw_at_sim_state("+CPIN:\tREADY \t") == GW_SIM_READY);
@@ -136,6 +153,17 @@ int main(void)
 {
     int result = gw_core_checks();
     if (result) return result;
+    unsigned char bytes[4] = {0};
+    CHECK(gw_cellular_decode_read("", bytes, sizeof(bytes)) == 0);
+    CHECK(gw_cellular_decode_read("+MIPRD: 0,8,4,000daF22", bytes, sizeof(bytes)) == 4);
+    CHECK(bytes[0] == 0 && bytes[1] == 13 && bytes[2] == 175 && bytes[3] == 34);
+    CHECK(gw_cellular_decode_read("+MIPRD: 0,0,2,\"0aBb\"", bytes, sizeof(bytes)) == 2);
+    CHECK(gw_cellular_decode_read("+MIPRD: 0,0,2,012", bytes, sizeof(bytes)) == -1);
+    CHECK(gw_cellular_decode_read("+MIPRD: 0,0,2,0001", bytes, 1) == -1);
+    CHECK(gw_cellular_parse_ntp("+MNTP: 0,\"24/02/29,00:30:00+32\"") == 1709137800);
+    CHECK(gw_cellular_parse_ntp("+MNTP: 0,24/01/01,00:00:00-04") == 1704070800);
+    CHECK(gw_cellular_parse_ntp("+MNTP: 0,25/02/29,00:00:00+00") == 0);
+    CHECK(gw_cellular_parse_ntp("+MNTP: 2") == 0);
     size_t reserve = GW_RECORD_MAX_PAYLOAD + GW_RECORD_OVERHEAD;
     CHECK(!incoming_space_issue(true, reserve, GW_RECORD_SLOTS - 1,
                                 GW_INBOX_BUDGET - reserve, GW_FRAGMENT_BUDGET - reserve));

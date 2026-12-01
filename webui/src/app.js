@@ -63,6 +63,7 @@
     idle: "等待新消息",
     retrying: "等待重试",
     waiting_clock: "等待设备校时",
+    waiting_cellular: "等待蜂窝网络注册",
     stored: "模组存储与补读",
     direct: "直接上报",
     connected: "试连成功",
@@ -350,6 +351,10 @@
         `<p class="muted">${esc(n.ssid || "尚未连接")} · ${esc(n.ip || "")} · ${esc(n.trial === "idle" ? "待机" : word(n.trial))}</p><form id="wifi">${field("ssid", "新网络名称", "text", "required maxlength=32")}${field("password", "Wi-Fi 密码", "password", "maxlength=63 autocomplete=new-password")}${submit("试连并保存")}</form>`,
       ) +
       section(
+        "云同步",
+        `<form id="cloud-sync"><p class="muted">Wi-Fi 断开时，可使用 SIM 卡流量同步。</p><label class="field">允许使用蜂窝网络同步<select name="allow_cellular_sync"><option value="no" ${s.allow_cellular_sync ? "" : "selected"}>关闭</option><option value="yes" ${s.allow_cellular_sync ? "selected" : ""}>开启</option></select></label>${submit("保存云同步设置")}</form>`,
+      ) +
+      section(
         "前端资源地址",
         `<form id="cdn">${field("url", "HTTPS CDN 基址", "url", `required value="${esc(s.asset_base_url)}" placeholder="https://cdn.example.com/4gwifi/"`)}<div class="actions">${submit("校验并保存")}${button("reset-assets", "恢复本机界面")}</div></form>`,
       ) +
@@ -415,6 +420,7 @@
  ${section("存储与归档", kv("本地存储", s.storage_writable ? "可写" : "只读或不可用") + kv("本机来信", num(s.inbox_count, " 封")) + kv("文件系统剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) + kv("完整来信已用 / 预算", capacity(s.inbox_complete_bytes, s.inbox_budget)) + kv("未完成分片已用 / 预算", capacity(s.fragment_bytes, s.fragment_budget)) + kv("发件已用 / 预算", capacity(s.outbox_bytes, s.outbox_budget)) + kv("可用记录索引", s.record_slots_free ?? "—") + kv("待同步", num(s.cloud_pending, " 封")) + kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—") + kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执"))}</div>${section(
    "云同步诊断",
    kv("当前状态", word(s.cloud_status)) +
+     kv("同步网络", { wifi: "Wi-Fi", cellular: "蜂窝网络" }[s.cloud_transport] || "—") +
      (s.cloud_last_error ? kv("最近一次失败", s.cloud_error_description || s.cloud_last_error) +
        kv("失败时间", date(s.cloud_error_at)) + kv("关联来信", s.cloud_error_message_id) +
        (s.cloud_last_http ? kv("HTTP 状态", s.cloud_last_http) : "") : "") +
@@ -563,6 +569,11 @@
         case "wifi":
           await api("settings/wifi/test", "POST", d);
           flash("已开始试连，60 秒内完成。连接中断时请切换至设备所在网络。");
+          break;
+        case "cloud-sync":
+          await api("admin/settings", "PATCH", { allow_cellular_sync: d.allow_cellular_sync === "yes" });
+          app.settings.allow_cellular_sync = d.allow_cellular_sync === "yes";
+          flash("云同步设置已保存。");
           break;
         case "issue": {
           const r = await api("admin/keys", "POST", d);

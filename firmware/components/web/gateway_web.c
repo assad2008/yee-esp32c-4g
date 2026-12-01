@@ -75,7 +75,9 @@ static const char *diagnostic_label(const char *code)
         {"request_rejected", "上报请求被拒绝"}, {"invalid_content", "上报内容未通过校验"},
         {"ack_write_failed", "云端已应答，本地回执保存失败"}, {"local_memory", "设备内存不足"},
         {"tls_failed", "TLS 握手或证书校验失败"}, {"dns_failed", "上报域名解析失败"},
-        {"network_timeout", "上报连接超时"}, {"connect_failed", "无法连接上报服务"}
+        {"network_timeout", "上报连接超时"}, {"connect_failed", "无法连接上报服务"},
+        {"cellular_unavailable", "蜂窝数据连接失败，请检查 SIM 卡流量和运营商 APN"},
+        {"cellular_clock_failed", "蜂窝网络校时失败，等待重试"}
     };
     for (size_t i = 0; i < sizeof(reasons) / sizeof(*reasons); i++)
         if (!strcmp(code, reasons[i].code)) return reasons[i].label;
@@ -553,6 +555,7 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         int offset = gw_config_read("utc_offset", zone, sizeof(zone)) == ESP_OK ? atoi(zone) : 480;
         setnum(*out, "utc_offset", offset);
         setstr(*out, "asset_base_url", asset);
+        setflag(*out, "allow_cellular_sync", cloud_cellular_allowed());
         char *raw = gw_config_read_alloc("cloud_v1", 1024);
         cJSON *cfg = raw ? cJSON_Parse(raw) : NULL;
         setstr(*out, "history_url", strval(cfg, "history_url"));
@@ -577,6 +580,14 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         return 200;
     }
     if (patch && !strcmp(p, "/admin/settings")) {
+        const cJSON *cellular = cJSON_GetObjectItemCaseSensitive(in, "allow_cellular_sync");
+        if (cellular) {
+            const char *value = strval(in, "allow_cellular_sync");
+            if (form ? (strcmp(value, "yes") && strcmp(value, "no")) : !cJSON_IsBool(cellular))
+                return 422;
+            bool allowed = form ? !strcmp(value, "yes") : cJSON_IsTrue(cellular);
+            return cloud_set_cellular_allowed(allowed) == ESP_OK ? 200 : 507;
+        }
         if (cJSON_HasObjectItem(in, "utc_offset")) {
             int z = numval(in, "utc_offset");
             if (!cJSON_IsNumber(cJSON_GetObjectItem(in, "utc_offset")) || z < -720 || z > 840 || z % 15)
@@ -763,7 +774,8 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
             } else if (!strcmp(p, "/outbox") && out) {
                 snprintf(loc, sizeof(loc), "/basic?box=outbox&id=%s", strval(out, "id"));
                 dest = loc;
-            } else if (!strcmp(p, "/setup/wifi") || !strcmp(p, "/settings/wifi/test"))
+            } else if ((!strcmp(p, "/admin/settings") && cJSON_HasObjectItem(in, "allow_cellular_sync")) ||
+                       !strcmp(p, "/setup/wifi") || !strcmp(p, "/settings/wifi/test"))
                 dest = ap ? "/setup?trial=1" : "/basic?box=settings";
             httpd_resp_set_status(r, "303 See Other");
             httpd_resp_set_hdr(r, "Location", dest);

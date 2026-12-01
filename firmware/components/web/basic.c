@@ -2,6 +2,7 @@
 #include "gateway_web.h"
 #include <time.h>
 #include "config_store.h"
+#include "cloud_client.h"
 #include "mailbox.h"
 #include "wifi_manager.h"
 #include <stdio.h>
@@ -213,6 +214,15 @@ static void key_settings(httpd_req_t *r, const char *csrf)
 static void settings(httpd_req_t *r, const char *csrf)
 {
     views_wifi(r, false, csrf);
+    chunk(r, "<article><h2>云同步</h2><p>Wi-Fi 断开时，可使用 SIM 卡流量同步。</p>");
+    form(r, "/admin/settings", "PATCH", csrf);
+    chunk(r, "<label>允许使用蜂窝网络同步<select name=allow_cellular_sync>");
+    bool cellular = cloud_cellular_allowed();
+    chunk(r, cellular ? "<option value=no>关闭</option><option value=yes selected>开启</option>" :
+                       "<option value=no selected>关闭</option><option value=yes>开启</option>");
+    chunk(r, "</select></label>");
+    save(r, "保存云同步设置");
+    chunk(r, "</article>");
     chunk(r, "<article><h2>资源地址</h2><form id=cdn method=post action=/basic/action>");
     hidden(r, "csrf", csrf);
     hidden(r, "action", "/admin/assets/test");
@@ -456,6 +466,10 @@ esp_err_t basic_page(httpd_req_t *r, bool ap, const char *notice)
                          numval(s, "storage_free_bytes") / 1024, numval(s, "storage_total_bytes") / 1024);
                 chunk(r, info);
             }
+            if (!strcmp(strval(s, "cloud_transport"), "cellular"))
+                chunk(r, "<br>同步网络：蜂窝网络");
+            else if (!strcmp(strval(s, "cloud_transport"), "wifi"))
+                chunk(r, "<br>同步网络：Wi-Fi");
             if (*strval(s, "cloud_last_error")) {
                 chunk(r, "<br>最近一次上报失败：");
                 escaped(r, strval(s, "cloud_error_description"));

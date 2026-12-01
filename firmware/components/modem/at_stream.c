@@ -46,6 +46,11 @@ static gw_at_kind_t classify(gw_at_stream_t *s)
     if (strcmp(line, "ERROR") == 0 || starts_with(line, "+CMS ERROR:") ||
         starts_with(line, "+CME ERROR:")) return GW_AT_ERROR;
     if (starts_with(line, "+CMGS:")) return GW_AT_REFERENCE;
+    if (starts_with(line, "+MIPURC:") || starts_with(line, "+MIPOPEN:") ||
+        starts_with(line, "+MIPCLOSE:") || starts_with(line, "+MNTP:"))
+        return GW_AT_CELLULAR_URC;
+    if (starts_with(line, "+MIPRD:") || starts_with(line, "+MIPSEND:"))
+        return GW_AT_LINE;
     if (s->next_pdu != GW_AT_LINE) {
         const gw_at_kind_t expected = s->next_pdu;
         s->next_pdu = GW_AT_LINE;
