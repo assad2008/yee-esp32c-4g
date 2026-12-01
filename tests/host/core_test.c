@@ -70,6 +70,16 @@ int gw_core_checks(void)
     CHECK(t.count == 4 && t.events[0] == GW_AT_REPORT_HEADER && t.events[1] == GW_AT_REPORT_PDU);
     CHECK(t.events[2] == GW_AT_DIRECT_HEADER && t.events[3] == GW_AT_INVALID_PDU);
 
+    CHECK(gw_at_sim_state("+CPIN: READY") == GW_SIM_READY);
+    CHECK(gw_at_sim_state("+CPIN:\tREADY \t") == GW_SIM_READY);
+    CHECK(gw_at_sim_state("+CPIN: SIM PIN") == GW_SIM_PIN_REQUIRED);
+    CHECK(gw_at_sim_state("+CPIN: SIM PUK") == GW_SIM_PUK_REQUIRED);
+    CHECK(gw_at_sim_state("+CPIN: SIM PIN2") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: SIM PUK2") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: NOT READY") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CPIN: ") == GW_SIM_UNKNOWN);
+    CHECK(gw_at_sim_state("+CME ERROR: 10") == GW_SIM_UNKNOWN);
+
     fake_sender_t s = {.arm_ok = true, .finish_ok = true, .outcome = GW_MODEM_ACCEPTED};
     gw_send_ports_t ports = {&s, stage, cancel, persist, commit};
     CHECK(gw_send_part(GW_PART_PENDING, "0000", 1, &ports) == GW_PART_SUBMITTED);

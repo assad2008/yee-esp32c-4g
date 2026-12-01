@@ -336,9 +336,10 @@ static void poll_radio(void)
             rx = "sim_absent";
         goto done;
     }
-    if (strstr(result.line, "PUK")) { rx = "sim_puk"; goto done; }
-    if (strstr(result.line, "PIN")) { rx = "sim_pin"; goto done; }
-    if (!strstr(result.line, "READY") || !query_card(id)) goto done;
+    gw_sim_state_t sim_state = gw_at_sim_state(result.line);
+    if (sim_state == GW_SIM_PIN_REQUIRED) { rx = "sim_pin"; goto done; }
+    if (sim_state == GW_SIM_PUK_REQUIRED) { rx = "sim_puk"; goto done; }
+    if (sim_state != GW_SIM_READY || !query_card(id)) goto done;
     if (strcmp(blocked_card, id)) {
         records_lock();
         nblocked = 0;

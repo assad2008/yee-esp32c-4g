@@ -6,6 +6,24 @@ static bool starts_with(const char *line, const char *prefix)
     return strncmp(line, prefix, strlen(prefix)) == 0;
 }
 
+gw_sim_state_t gw_at_sim_state(const char *line)
+{
+    const char prefix[] = "+CPIN:";
+    if (!starts_with(line, prefix))
+        return GW_SIM_UNKNOWN;
+
+    const char *state = line + sizeof(prefix) - 1;
+    state += strspn(state, " \t");
+    size_t length = strlen(state);
+    while (length > 0 && (state[length - 1] == ' ' || state[length - 1] == '\t'))
+        length--;
+
+    if (length == 5 && memcmp(state, "READY", length) == 0) return GW_SIM_READY;
+    if (length == 7 && memcmp(state, "SIM PIN", length) == 0) return GW_SIM_PIN_REQUIRED;
+    if (length == 7 && memcmp(state, "SIM PUK", length) == 0) return GW_SIM_PUK_REQUIRED;
+    return GW_SIM_UNKNOWN;
+}
+
 static bool is_hex_pdu(const char *line)
 {
     const size_t len = strlen(line);
