@@ -111,7 +111,7 @@ export function previewServer() {
           record_slots_free: 200 - inbox.length - jobs.length,
           signal: 23,
           model: "ML307A",
-          cell_operator: "中国移动",
+          cell_operator: "46011",
           cell_act: 7,
           cell_reg: 1,
           cell_attached: 1,

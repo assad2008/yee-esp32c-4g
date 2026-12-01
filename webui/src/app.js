@@ -262,17 +262,15 @@
       title("设备概览", "查看短信收发、局域网与云同步状态。",
         button("compose", icon("write") + " 写短信", "primary")) +
       `<div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
-      <div class="overview-grid"><section class="panel recent-panel">${heading("最近来信", '<a href="/inbox" data-route>查看收件箱 →</a>')}${rows(recent.items, "inbox")}</section>
-      <div><section class="panel status-panel">${heading("设备连接")}<div class="device-signal">
+      <section class="panel recent-panel">${heading("最近来信", '<a href="/inbox" data-route>查看收件箱 →</a>')}${rows(recent.items, "inbox", true)}</section>
+      <div class="overview-grid"><section class="panel status-panel">${heading("设备连接", '<a href="/diagnostics" data-route>设备诊断 →</a>')}<div class="device-signal">
       <div>${tag(s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪", s.sms_tx_ready ? "good" : "wait")}
       <p>${esc(s.network?.ssid || "Wi-Fi 未连接")}<small>${esc(s.network?.ip || "尚未取得 IP")}</small></p></div>
       <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
-      ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("运营商", s.cell_operator || "未识别")}${kv("网络制式", mode)}${kv("注册状态", state)}${kv("数据附着", attached)}${kv("信号强度", signal)}${kv("通信模组", s.modem_responding ? (s.model || "在线") : "无应答")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", cloud)}
-      <a class="panel-link" href="/diagnostics" data-route>查看设备诊断 →</a></section></div></div>
-      <section class="panel runtime-panel">${heading("运行状态")}<div class="cols">
-      <div>${kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时")}${kv("时间同步", s.time_trusted ? "已完成" : "未完成")}${kv("运行时长", uptimeText(s.uptime))}${kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—")}${kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执")}${kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—")}${kv("固件 / UI", `${s.firmware || "—"} / ${s.ui_version || "—"}`)}</div>
-      <div>${kv("应用占用", appUse)}${kv("Flash 总容量", sizeText(s.flash_size))}${kv("运行分区", s.app_partition || "—")}${kv("可用堆 / 最低堆", `${sizeText(s.free_heap)} / ${sizeText(s.min_heap)}`)}${kv("最大连续可用块", sizeText(s.largest_free_block))}</div>
-      </div></section>`
+      ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("运营商", operatorText(s.cell_operator))}${kv("网络制式", mode)}${kv("注册状态", state)}${kv("数据附着", attached)}${kv("信号强度", signal)}${kv("通信模组", s.modem_responding ? (s.model || "在线") : "无应答")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", cloud)}
+      </section>
+      <section class="panel runtime-panel">${heading("运行状态")}${kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时")}${kv("时间同步", s.time_trusted ? "已完成" : "未完成")}${kv("运行时长", uptimeText(s.uptime))}${kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—")}${kv("固件 / UI", `${s.firmware || "—"} / ${s.ui_version || "—"}`)}${kv("应用占用", appUse)}${kv("运行分区", s.app_partition || "—")}${kv("Flash 总容量", sizeText(s.flash_size))}${kv("可用堆 / 最低堆", `${sizeText(s.free_heap)} / ${sizeText(s.min_heap)}`)}${kv("最大连续可用块", sizeText(s.largest_free_block))}${kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执")}${kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—")}
+      </section></div>`
     );
   }
   function listPage(box, selected = null) {
@@ -425,6 +423,37 @@
     9: "NB-IoT",
     10: "5G NR",
   };
+  const operatorNames = {
+    46000: "中国移动",
+    46002: "中国移动",
+    46004: "中国移动",
+    46007: "中国移动",
+    46008: "中国移动",
+    46013: "中国移动",
+    46001: "中国联通",
+    46006: "中国联通",
+    46009: "中国联通",
+    46010: "中国联通",
+    46003: "中国电信",
+    46005: "中国电信",
+    46011: "中国电信",
+    46012: "中国电信",
+    46015: "中国广电",
+  };
+  const operatorAliases = [
+    [/MOBILE|CMCC|CHN-?CM/i, "中国移动"],
+    [/UNICOM|CUCC|CHN-?CU/i, "中国联通"],
+    [/TELECOM|CTCC|CHN-?CT/i, "中国电信"],
+    [/BROADNET|CBN/i, "中国广电"],
+  ];
+  function operatorText(value) {
+    const raw = String(value ?? "").trim();
+    if (!raw) return "未识别";
+    const name =
+      operatorNames[raw] ||
+      operatorAliases.find(([pattern]) => pattern.test(raw))?.[1];
+    return !name || name === raw ? raw : `${name}（${raw}）`;
+  }
   function sizeText(value) {
     const n = Number(value);
     if (!Number.isFinite(n) || n <= 0) return "未知";
@@ -440,73 +469,90 @@
       minutes = Math.floor((n % 3600) / 60);
     return days ? `${days} 天 ${hours} 小时` : hours ? `${hours} 小时 ${minutes} 分` : `${minutes} 分钟`;
   }
+  function logList(list, message) {
+    if (!list.length) return empty(message);
+    return `<div class="log">${list.map((l) => `<div class="log-row">
+      <div class="log-head"><strong>${esc(l.owner)} · ${esc(l.operation)}</strong>${tag(l.error ? "失败" : "成功", l.error ? "bad" : "good")}</div>
+      ${l.error ? `<p class="log-reason">${esc(l.error)}</p>` : ""}
+      <span class="log-meta">${l.result ? "HTTP " + esc(l.result) + " · " : ""}${esc(l.request_id || "—")} · ${esc(date(l.created))}</span>
+    </div>`).join("")}</div>`;
+  }
   function diagnostics(s, logs) {
     const flash = Number(s.app_partition_size) > 0 && Number(s.app_image_size) > 0
       ? `${sizeText(s.app_image_size)} / ${sizeText(s.app_partition_size)}（${Math.round((s.app_image_size / s.app_partition_size) * 100)}%）`
       : "未知";
+    const dbm = Number.isFinite(s.signal) && s.signal >= 0 && s.signal <= 31
+      ? -113 + s.signal * 2 : null;
+    const failures = logs.filter((l) => l.error);
+    const operations = logs.filter((l) => !l.error).slice(0, 12);
     return (
       title(
         "设备诊断",
         "状态采集自本机。",
         button("refresh", icon("refresh") + " 刷新"),
       ) +
-      `<div class="cols">${section(
-        "运行状态",
+      `<div class="diag-grid">
+      ${section(
+        "系统与固件",
         kv("固件版本", s.firmware) +
           kv("界面版本", s.ui_version || "—") +
-          kv("模组型号", s.model || "尚未识别") +
+          kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时") +
+          kv("运行时长", uptimeText(s.uptime)) +
+          kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—") +
+          kv("运行分区", s.app_partition || "—") +
+          kv("应用占用", flash) +
+          kv("Flash 总容量", sizeText(s.flash_size)) +
+          kv("当前可用堆", sizeText(s.free_heap)) +
+          kv("最低可用堆", sizeText(s.min_heap)) +
+          kv("最大连续可用块", sizeText(s.largest_free_block)) +
+          kv("模组任务最低剩余栈", num(s.modem_stack_free, " B")),
+      )}
+      ${section(
+        "模组与蜂窝",
+        kv("模组型号", s.model || "尚未识别") +
           kv("模组固件", s.revision || "尚未识别") +
           kv("模组通信", s.modem_responding ? "有应答" : "无应答") +
+          kv("运营商", operatorText(s.cell_operator)) +
+          kv("网络制式", cellModes[s.cell_act] || "—") +
+          kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
+          kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
+          kv("蜂窝信号", dbm === null ? "未知" : `CSQ ${s.signal} · ${dbm} dBm`) +
           kv("收件通道", s.rx_description || (s.sms_rx_ready ? "就绪" : "待就绪")) +
           (["stored", "direct"].includes(s.rx_mode) ? kv("接收方式", word(s.rx_mode)) : "") +
           (s.rx_blocked_slots ? kv("模组待补读", s.rx_blocked_slots + " 个已记录槽位 · " + s.rx_slot_description) : "") +
           kv("直报丢失计数", s.rx_direct_lost ?? "—") +
           kv("发件通道", s.sms_tx_ready ? "就绪" : "待就绪") +
-          kv("运营商", s.cell_operator || "未识别") +
-          kv("网络制式", cellModes[s.cell_act] || "—") +
-          kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
-          kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
-          kv("蜂窝信号 CSQ", s.signal === 99 ? "未知" : s.signal) +
-          kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时") +
-          kv("运行时长", uptimeText(s.uptime)) +
-          kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—") +
-          kv("应用占用", flash) +
-          kv(
-            "最大连续可用堆",
-            num(Math.floor((s.largest_free_block || 0) / 1024), " KiB"),
-          ) +
-          kv("发件队列峰值", num(s.queue_high_water, " 条")) +
-          kv("模组任务最低剩余栈", num(s.modem_stack_free, " B")) +
-          kv("接收异常计数", s.rx_errors || 0) +
-          kv("当前可用堆", num(Math.round(s.free_heap / 1024), " KiB")) +
-          kv("最低可用堆", num(Math.round(s.min_heap / 1024), " KiB")),
+          kv("接收异常计数", s.rx_errors || 0),
       )}
- ${section("存储与归档", kv("本地存储", s.storage_writable ? "可写" : "只读或不可用") + kv("本机来信", num(s.inbox_count, " 封")) + kv("文件系统剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) + kv("完整来信已用 / 预算", capacity(s.inbox_complete_bytes, s.inbox_budget)) + kv("未完成分片已用 / 预算", capacity(s.fragment_bytes, s.fragment_budget)) + kv("发件已用 / 预算", capacity(s.outbox_bytes, s.outbox_budget)) + kv("可用记录索引", s.record_slots_free ?? "—") + kv("待同步", num(s.cloud_pending, " 封")) + kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—") + kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执"))}</div>${section(
-   "云同步诊断",
-   kv("当前状态", word(s.cloud_status)) +
-     kv("同步网络", { wifi: "Wi-Fi", cellular: "蜂窝网络" }[s.cloud_transport] || "—") +
-     (s.cloud_last_error ? kv("最近一次失败", s.cloud_error_description || s.cloud_last_error) +
-       kv("失败时间", date(s.cloud_error_at)) + kv("关联来信", s.cloud_error_message_id) +
-       (s.cloud_last_http ? kv("HTTP 状态", s.cloud_last_http) : "") : "") +
-     (s.cloud_retry_in ? kv("下次重试", s.cloud_retry_in + " 秒后") : "")
- )}${section(
-   "最近失败请求",
-   logs.filter(l => l.error).map(l => kv(l.owner + " · " + l.operation,
-     l.result + " · " + l.error + " · " + l.request_id + " · " + date(l.created))).join("") || empty("暂无失败记录")
- )}${section(
-   "近期操作",
-   logs.some(l => !l.error)
-     ? logs.filter(l => !l.error)
-         .slice(0, 12)
-         .map((l) =>
-           kv(
-             l.owner + " · " + l.operation,
-             l.result + " · " + date(l.created),
-           ),
-         )
-         .join("")
-     : empty("暂无操作记录"),
- )}`
+      ${section(
+        "存储与归档",
+        kv("本地存储", s.storage_writable ? "可写" : "只读或不可用") +
+          kv("本机来信", num(s.inbox_count, " 封")) +
+          kv("文件系统剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes)) +
+          kv("完整来信已用 / 预算", capacity(s.inbox_complete_bytes, s.inbox_budget)) +
+          kv("未完成分片已用 / 预算", capacity(s.fragment_bytes, s.fragment_budget)) +
+          kv("发件已用 / 预算", capacity(s.outbox_bytes, s.outbox_budget)) +
+          kv("可用记录索引", s.record_slots_free ?? "—") +
+          kv("发件队列峰值", num(s.queue_high_water, " 条")),
+      )}
+      ${section(
+        "云同步诊断",
+        kv("当前状态", word(s.cloud_status)) +
+          kv("同步网络", { wifi: "Wi-Fi", cellular: "蜂窝网络" }[s.cloud_transport] || "—") +
+          kv("待同步", num(s.cloud_pending, " 封")) +
+          kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—") +
+          kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执") +
+          (s.cloud_last_error
+            ? kv("最近一次失败", s.cloud_error_description || s.cloud_last_error) +
+              kv("失败时间", date(s.cloud_error_at)) +
+              kv("关联来信", s.cloud_error_message_id) +
+              (s.cloud_last_http ? kv("HTTP 状态", s.cloud_last_http) : "")
+            : "") +
+          (s.cloud_retry_in ? kv("下次重试", s.cloud_retry_in + " 秒后") : ""),
+      )}
+      ${section("最近失败请求", logList(failures, "暂无失败记录"))}
+      ${section("近期操作", logList(operations, "暂无操作记录"))}
+      </div>`
     );
   }
   async function render() {
