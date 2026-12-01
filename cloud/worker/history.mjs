@@ -40,7 +40,7 @@ export async function authorize(request, env) {
       throw Error();
     if (jwks.issuer !== issuer || jwks.until < now) {
       const res = await fetch(issuer + "/cdn-cgi/access/certs", {
-        redirect: "error",
+        redirect: "manual",
       });
       if (!res.ok) throw Error();
       jwks = { issuer, until: now + 300, keys: (await res.json()).keys };
