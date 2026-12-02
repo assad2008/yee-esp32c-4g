@@ -47,20 +47,20 @@ function Require-Command([string]$Name) {
 
 function Invoke-Native {
     param(
-        [Parameter(Mandatory = $true)][string]$Command,
-        [Parameter(ValueFromRemainingArguments = $true)][string[]]$NativeArgs
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @()
     )
-    & $Command @NativeArgs
+    & $FilePath @ArgumentList
     if ($LASTEXITCODE -ne 0) {
-        throw "$Command $($NativeArgs -join ' ') 失败，退出码 $LASTEXITCODE。"
+        throw "$FilePath $($ArgumentList -join ' ') 失败，退出码 $LASTEXITCODE。"
     }
 }
 
 function Get-GitOutput {
-    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$NativeArgs)
-    $output = & git @NativeArgs
+    param([string[]]$ArgumentList = @())
+    $output = & git @ArgumentList
     if ($LASTEXITCODE -ne 0) {
-        throw "git $($NativeArgs -join ' ') 失败，退出码 $LASTEXITCODE。"
+        throw "git $($ArgumentList -join ' ') 失败，退出码 $LASTEXITCODE。"
     }
     return $output
 }
@@ -167,7 +167,7 @@ function Ensure-Esptool {
     }
     if (-not $ok) {
         Write-Host "安装 esptool 5.7.x ..."
-        Invoke-Native python -m pip install --disable-pip-version-check "esptool>=5.7,<6"
+        Invoke-Native python @("-m", "pip", "install", "--disable-pip-version-check", "esptool>=5.7,<6")
     }
 }
 
@@ -181,11 +181,11 @@ if (-not $SkipTests) {
     Require-Command node
 }
 
-$root = Get-GitOutput rev-parse --show-toplevel
+$root = Get-GitOutput @("rev-parse", "--show-toplevel")
 $root = $root.Trim()
 Set-Location $root
 
-$remote = Get-GitOutput remote get-url origin
+$remote = Get-GitOutput @("remote", "get-url", "origin")
 $remote = $remote.Trim()
 if ($remote -notmatch "github\.com[:/]assad2008/yee-esp32c-4g(\.git)?$") {
     throw "origin 不是本项目（$expectedRepo）：$remote"
@@ -196,7 +196,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "GitHub CLI 未登录。请先运行 gh auth login。"
 }
 
-$branch = Get-GitOutput rev-parse --abbrev-ref HEAD
+$branch = Get-GitOutput @("rev-parse", "--abbrev-ref", "HEAD")
 $branch = $branch.Trim()
 if (-not $branch -or $branch -eq "HEAD") {
     throw "当前处于 detached HEAD。请先切换到一个分支。"
@@ -231,13 +231,13 @@ if (-not $SkipTests) {
             throw "主机 JS 测试失败，未提交、未推送。"
         }
     }
-    Invoke-Native python -B (Join-Path $root "tests/host/upgrade_test.py")
+    Invoke-Native python @("-B", (Join-Path $root "tests/host/upgrade_test.py"))
 }
 
 # ---------- 提交并推送 ----------
 Write-Step "提交并推送"
 if ($status) {
-    Invoke-Native git add -A
+    Invoke-Native git @("add", "-A")
 
     $staged = @(& git diff --cached --name-only)
     if ($LASTEXITCODE -ne 0) {
@@ -256,14 +256,14 @@ if ($status) {
     try {
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($messageFile, $Message, $utf8)
-        Invoke-Native git commit -F $messageFile
+        Invoke-Native git @("commit", "-F", $messageFile)
     } finally {
         Remove-Item -LiteralPath $messageFile -Force -ErrorAction SilentlyContinue
     }
 }
 
-Invoke-Native git push origin $branch
-$sha = (Get-GitOutput rev-parse HEAD).Trim()
+Invoke-Native git @("push", "origin", $branch)
+$sha = (Get-GitOutput @("rev-parse", "HEAD")).Trim()
 Write-Host "提交：$sha"
 
 # ---------- 等待或触发 Actions ----------
@@ -271,7 +271,7 @@ Write-Step "查找 GitHub Actions 构建"
 $run = Wait-WorkflowRun -Sha $sha -Events @("push") -TimeoutSeconds 30
 if (-not $run) {
     Write-Host "push 没有触发构建，手动启动 workflow_dispatch ..."
-    Invoke-Native gh workflow run $workflow --ref $branch
+    Invoke-Native gh @("workflow", "run", $workflow, "--ref", $branch)
     $run = Wait-WorkflowRun -Sha $sha -Events @("workflow_dispatch") -TimeoutSeconds 60
 }
 if (-not $run) {
@@ -315,7 +315,7 @@ if (Test-Path -LiteralPath $downloadDir) {
     Remove-Item -LiteralPath $downloadDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
-Invoke-Native gh run download $run.databaseId -n $artifact -D $downloadDir
+Invoke-Native gh @("run", "download", $run.databaseId, "-n", $artifact, "-D", $downloadDir)
 
 if ($Package -eq "first-install") {
     $image = Get-ChildItem -Path $downloadDir -Recurse -Filter "merged-binary.bin" |
@@ -335,7 +335,7 @@ if ($Package -eq "first-install") {
 
 Assert-PackageSums $packageDir
 if ($Package -eq "upgrade") {
-    Invoke-Native python -B (Join-Path $packageDir "upgrade.py") --package $packageDir --check
+    Invoke-Native python @("-B", (Join-Path $packageDir "upgrade.py"), "--package", $packageDir, "--check")
 }
 Write-Host "产物目录：$packageDir"
 
@@ -356,9 +356,9 @@ Write-Host "串口：$devicePort"
 if ($Package -eq "first-install") {
     Write-Warning "首次安装会覆盖配置区。请确认已按 docs/provisioning.md 备份原厂 Flash。"
     $imagePath = Join-Path $packageDir "merged-binary.bin"
-    Invoke-Native python -m esptool --chip esp32c3 --port $devicePort write-flash 0x0 $imagePath
+    Invoke-Native python @("-m", "esptool", "--chip", "esp32c3", "--port", $devicePort, "write-flash", "0x0", $imagePath)
 } else {
-    Invoke-Native python -B (Join-Path $packageDir "upgrade.py") --package $packageDir --port $devicePort
+    Invoke-Native python @("-B", (Join-Path $packageDir "upgrade.py"), "--package", $packageDir, "--port", $devicePort)
 }
 
 Write-Step "完成"
