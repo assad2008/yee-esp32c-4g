@@ -56,6 +56,26 @@ function Invoke-Native {
     }
 }
 
+function Invoke-NativeWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [int]$Attempts = 3,
+        [int]$DelaySeconds = 5
+    )
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        & $FilePath @ArgumentList
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+        if ($attempt -eq $Attempts) {
+            throw "$FilePath $($ArgumentList -join ' ') 失败，退出码 $LASTEXITCODE。"
+        }
+        Write-Warning "命令失败，$DelaySeconds 秒后重试（$attempt/$Attempts）：$FilePath $($ArgumentList -join ' ')"
+        Start-Sleep -Seconds $DelaySeconds
+    }
+}
+
 function Get-GitOutput {
     param([string[]]$ArgumentList = @())
     $output = & git @ArgumentList
@@ -66,10 +86,17 @@ function Get-GitOutput {
 }
 
 function Get-WorkflowRuns([string]$Sha) {
-    $json = & gh run list --workflow $workflow --commit $Sha --limit 20 `
-        --json databaseId,event,status,conclusion,url,createdAt
-    if ($LASTEXITCODE -ne 0) {
-        throw "读取 GitHub Actions 运行记录失败。"
+    $json = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $json = & gh run list --workflow $workflow --commit $Sha --limit 20 `
+            --json databaseId,event,status,conclusion,url,createdAt
+        if ($LASTEXITCODE -eq 0) {
+            break
+        }
+        if ($attempt -eq 3) {
+            throw "读取 GitHub Actions 运行记录失败。"
+        }
+        Start-Sleep -Seconds 5
     }
     if (-not $json) {
         return @()
@@ -271,7 +298,7 @@ Write-Step "查找 GitHub Actions 构建"
 $run = Wait-WorkflowRun -Sha $sha -Events @("push") -TimeoutSeconds 30
 if (-not $run) {
     Write-Host "push 没有触发构建，手动启动 workflow_dispatch ..."
-    Invoke-Native gh @("workflow", "run", $workflow, "--ref", $branch)
+    Invoke-NativeWithRetry gh @("workflow", "run", $workflow, "--ref", $branch)
     $run = Wait-WorkflowRun -Sha $sha -Events @("workflow_dispatch") -TimeoutSeconds 60
 }
 if (-not $run) {
@@ -315,7 +342,7 @@ if (Test-Path -LiteralPath $downloadDir) {
     Remove-Item -LiteralPath $downloadDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
-Invoke-Native gh @("run", "download", $run.databaseId, "-n", $artifact, "-D", $downloadDir)
+Invoke-NativeWithRetry gh @("run", "download", $run.databaseId, "-n", $artifact, "-D", $downloadDir)
 
 if ($Package -eq "first-install") {
     $image = Get-ChildItem -Path $downloadDir -Recurse -Filter "merged-binary.bin" |

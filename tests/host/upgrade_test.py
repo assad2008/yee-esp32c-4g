@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+import zlib
 from contextlib import nullcontext
 from unittest.mock import Mock
 
@@ -35,6 +36,17 @@ class UpgradeTest(unittest.TestCase):
         self.esptool.detect_chip.return_value = nullcontext(self.rom)
         self.esptool.run_stub.return_value = self.flash
         self.esptool.read_flash.side_effect = [self.table, b"\xff" * 0x2000]
+
+    def select_entry(self, seq, state=upgrade.OTA_IMG_VALID):
+        crc = zlib.crc32(struct.pack("<I", seq), 0xFFFFFFFF)
+        return struct.pack("<I20sII", seq, b"\xff" * 20, state, crc)
+
+    def otadata(self, *entries):
+        data = bytearray(b"\xff" * upgrade.OTA_DATA_SIZE)
+        for index, entry in enumerate(entries):
+            offset = index * upgrade.OTA_SECTOR_SIZE
+            data[offset:offset + upgrade.OTA_ENTRY_SIZE] = entry
+        return bytes(data)
 
     def package(self, directory, app, table):
         files = {"wifi4g_gateway.bin": app, "partition-table.bin": table}
@@ -71,6 +83,16 @@ class UpgradeTest(unittest.TestCase):
         self.esptool.write_flash.assert_called_once_with(self.flash, [(0x10000, self.app)])
         self.esptool.reset_chip.assert_called_once_with(self.flash)
 
+    def test_active_ota0_selection_is_allowed(self):
+        self.esptool.read_flash.side_effect = [self.table, self.otadata(self.select_entry(1))]
+        upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_called_once_with(self.flash, [(0x10000, self.app)])
+
+    def test_active_ota0_after_rollover_is_allowed(self):
+        self.esptool.read_flash.side_effect = [self.table, self.otadata(self.select_entry(3))]
+        upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_called_once_with(self.flash, [(0x10000, self.app)])
+
     def test_wrong_partition_table_stops_before_write(self):
         self.esptool.read_flash.side_effect = [self.table.replace(b"smsfs", b"other")]
         with self.assertRaisesRegex(ValueError, "partition table differs"):
@@ -78,8 +100,40 @@ class UpgradeTest(unittest.TestCase):
         self.esptool.write_flash.assert_not_called()
 
     def test_nondefault_ota_selection_stops_before_write(self):
-        self.esptool.read_flash.side_effect = [self.table, bytes(0x2000)]
-        with self.assertRaisesRegex(ValueError, "OTA boot selection"):
+        self.esptool.read_flash.side_effect = [self.table, self.otadata(self.select_entry(2))]
+        with self.assertRaisesRegex(ValueError, "ota_1"):
+            upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_not_called()
+
+    def test_highest_sequence_selects_slot(self):
+        self.esptool.read_flash.side_effect = [
+            self.table,
+            self.otadata(self.select_entry(1), self.select_entry(2)),
+        ]
+        with self.assertRaisesRegex(ValueError, "ota_1"):
+            upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_not_called()
+
+    def test_invalid_otadata_crc_stops_before_write(self):
+        entry = bytearray(self.select_entry(1))
+        entry[28] ^= 0xFF
+        self.esptool.read_flash.side_effect = [self.table, self.otadata(bytes(entry))]
+        with self.assertRaisesRegex(ValueError, "invalid entry"):
+            upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_not_called()
+
+    def test_nonvalid_otadata_state_stops_before_write(self):
+        self.esptool.read_flash.side_effect = [
+            self.table,
+            self.otadata(self.select_entry(1, state=1)),
+        ]
+        with self.assertRaisesRegex(ValueError, "VALID state"):
+            upgrade.install(self.esptool, "COM8", self.app, self.table)
+        self.esptool.write_flash.assert_not_called()
+
+    def test_garbage_otadata_stops_before_write(self):
+        self.esptool.read_flash.side_effect = [self.table, bytes(upgrade.OTA_DATA_SIZE)]
+        with self.assertRaisesRegex(ValueError, "invalid entry"):
             upgrade.install(self.esptool, "COM8", self.app, self.table)
         self.esptool.write_flash.assert_not_called()
 

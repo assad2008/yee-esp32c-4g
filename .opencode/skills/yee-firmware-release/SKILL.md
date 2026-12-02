@@ -15,6 +15,7 @@ description: 仅用于 YeeESP32C4G（assad2008/yee-esp32c-4g）：提交并推�
 
 - 工作流：`.github/workflows/firmware.yml`，名称 `Build ESP32-C3 firmware`
 - 升级包产物：`4gwifi-esp32c3-upgrade`（默认，保留 Wi-Fi、管理员密码、Key、SIM 绑定和短信数据）
+- 升级工具允许设备已有 otadata，但当前启动槽必须是 `ota_0`；启动槽为 `ota_1`、CRC 无效或状态不是 VALID 时会拒绝
 - 首次安装产物：`4gwifi-esp32c3-first-install`（会覆盖配置区，仅在用户明确确认时使用）
 - 构建环境：GitHub Actions 中的 ESP-IDF 5.5.4，目标 `esp32c3`
 
@@ -57,7 +58,7 @@ Actions 构建通常需要几分钟。执行时把命令超时设为 30 分钟�
 3. 有改动时执行 `git add -A` 并提交
 4. 推送到 `origin` 当前分支
 5. 优先复用本次提交的 push 构建；没有触发时执行 `gh workflow run firmware.yml`
-6. 等待工作流结束；失败时输出失败日志并停止
+6. 等待工作流结束；失败时输出失败日志并停止。GitHub API 的临时网络错误会自动重试
 7. 下载并校验产物到 `firmware/build/ci/<run-id>/`
 8. 自动识别串口、确保 esptool 为 5.7.x，然后烧录
 9. 输出提交 SHA、Actions 地址、产物目录和烧录结果
@@ -87,7 +88,8 @@ Actions 构建通常需要几分钟。执行时把命令超时设为 30 分钟�
 | 没有 ESP32 串口 | 检查数据线、USB 口和驱动。列出可用串口让用户确认，不要随机烧录 |
 | 串口被占用 | 关闭 `idf.py monitor`、Arduino 串口监视器或其他串口工具后重试 |
 | `Device partition table differs` | 板端分区表与升级包不一致，停止烧录，先核对设备固件和分区布局 |
-| `Device has an OTA boot selection` | 设备不在默认 `ota_0` 启动布局，串口升级工具会拒绝。不要绕过，先排查启动槽 |
+| `Device is configured to boot ota_1` | 设备当前从另一个 OTA 槽启动，工具只更新 `ota_0`。先核对启动槽，不要盲目擦除 |
+| `OTA data partition ... invalid` / `not in VALID state` | otadata 异常或升级未完成。停止烧录，先核对启动槽和上次 OTA 状态 |
 | 校验失败 | 不要烧录。重新下载同一 run 的产物；仍失败时重新构建 |
 
 ## 安全红线

@@ -5,13 +5,45 @@ import hashlib
 from pathlib import Path
 import struct
 import sys
+import zlib
 
 
 PARTITION_TABLE = 0x8000
 OTA_DATA = 0xE000
 OTA_DATA_SIZE = 0x2000
+OTA_ENTRY_SIZE = 32
+OTA_SECTOR_SIZE = 0x1000
+OTA_SLOT_COUNT = 2
+OTA_IMG_VALID = 0x2
 APP_OFFSET = 0x10000
 APP_SLOT_SIZE = 0x1A0000
+
+
+def ota_select_entry(data):
+    if len(data) != OTA_ENTRY_SIZE:
+        raise ValueError("Unexpected OTA data entry size.")
+    seq, _label, state, crc = struct.unpack("<I20sII", data)
+    if data == b"\xff" * OTA_ENTRY_SIZE:
+        return None
+    expected = zlib.crc32(struct.pack("<I", seq), 0xFFFFFFFF)
+    if seq == 0xFFFFFFFF or crc != expected:
+        raise ValueError("OTA data partition contains an invalid entry.")
+    return seq, state
+
+
+def boot_slot(otadata):
+    """Return the OTA slot selected by otadata, defaulting to ota_0 when blank."""
+    entries = []
+    for offset in (0, OTA_SECTOR_SIZE):
+        entry = ota_select_entry(otadata[offset:offset + OTA_ENTRY_SIZE])
+        if entry:
+            entries.append(entry)
+    if not entries:
+        return 0
+    seq, state = max(entries)
+    if state != OTA_IMG_VALID:
+        raise ValueError(f"OTA data partition is not in VALID state (state={state}).")
+    return (seq - 1) % OTA_SLOT_COUNT
 
 
 def load_package(package):
@@ -58,8 +90,11 @@ def install(esptool, port, app, table):
         try:
             if esptool.read_flash(flash, PARTITION_TABLE, len(table)) != table:
                 raise ValueError("Device partition table differs from the upgrade package.")
-            if esptool.read_flash(flash, OTA_DATA, OTA_DATA_SIZE) != b"\xff" * OTA_DATA_SIZE:
-                raise ValueError("Device has an OTA boot selection. The serial upgrade requires the default ota_0 boot layout.")
+            slot = boot_slot(esptool.read_flash(flash, OTA_DATA, OTA_DATA_SIZE))
+            if slot:
+                raise ValueError(
+                    f"Device is configured to boot ota_{slot}; this package only updates ota_0."
+                )
         except ValueError:
             esptool.reset_chip(flash)
             raise
