@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 const page =
   '<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>短信网关 · 本地预览</title><link rel=stylesheet href="/app.css"><div id=app></div><script src="/app.js" defer></script></html>';
-const pagePath = /^\/(?:home|inbox|compose|outbox|settings|logs|diagnostics|inbox\/[0-9a-f]{32}|outbox\/out_[0-9a-f]{32})?$/;
+const pagePath = /^\/(?:home|inbox|compose|outbox|scheduled|library|settings|logs|diagnostics|inbox\/[0-9a-f]{32}|outbox\/out_[0-9a-f]{32})?$/;
 export function previewServer() {
   const inbox = [
     ["+8613800001001", "设备调试的回信已收到，中文和换行显示正常。"],
@@ -26,6 +26,41 @@ export function previewServer() {
   }));
   const jobs = [],
     keys = [],
+    contacts = [
+      {
+        id: "con_" + "1".repeat(32),
+        name: "张三",
+        phone: "+8613800000000",
+        group: "家人",
+        used_at: Math.floor(Date.now() / 1000) - 600,
+        created: Math.floor(Date.now() / 1000) - 86400,
+      },
+    ],
+    templates = [
+      {
+        id: "tpl_" + "2".repeat(32),
+        name: "安全提醒",
+        text: "请注意账号安全，不要向他人透露验证码。",
+        created: Math.floor(Date.now() / 1000) - 86400,
+        updated: Math.floor(Date.now() / 1000) - 86400,
+      },
+    ],
+    schedules = [
+      {
+        id: "sch_" + "1".repeat(32),
+        to: "+8613800000000",
+        text: "这条是预览环境的定时短信示例。",
+        at: Math.floor(Date.now() / 1000) + 3600,
+        created: Math.floor(Date.now() / 1000),
+        parts_total: 1,
+        status: "pending",
+        repeat: "none",
+        retry_minutes: 10,
+        enabled: true,
+        run_count: 0,
+      },
+    ],
+    runs = [],
     settings = {
       minute: 5,
       day: 50,
@@ -81,7 +116,7 @@ export function previewServer() {
       let raw = "";
       for await (const chunk of req) {
         raw += chunk;
-        if (raw.length > 8192) return json({}, 413);
+        if (raw.length > 32768) return json({}, 413);
       }
       const body = raw ? JSON.parse(raw) : {};
       if (path === "session") {
@@ -151,6 +186,83 @@ export function previewServer() {
         });
       if (path === "diagnostics/audit") return json([]);
       if (path === "diagnostics/refresh") return json({}, 202);
+      if (path === "diagnostics/probe")
+        return json({
+          dns: { ok: true, address: "203.0.113.10", ms: 12 },
+          tcp: { ok: true, ms: 15 },
+          tls: body.tls
+            ? { ok: true, ms: 45 }
+            : { ok: false, error: "not_requested" },
+        });
+      if (path === "backup") {
+        if (m === "POST") return json({});
+        return json({
+          version: 1,
+          created: Math.floor(Date.now() / 1000),
+          settings: {
+            utc_offset: 480,
+            minute: settings.minute,
+            day: settings.day,
+            client_minute: 3,
+            client_day: 30,
+            allow_cellular_sync: settings.allow_cellular_sync,
+            asset_base_url: settings.asset_base_url,
+          },
+          cloud: { url: settings.cloud_url, device_id: settings.device_id },
+          library: { contacts, templates },
+        });
+      }
+      if (path === "library") return json({ contacts, templates });
+      if (path === "contacts/touch") {
+        const phone = body.phone;
+        const contact = contacts.find((c) => c.phone === phone);
+        if (contact) contact.used_at = Math.floor(Date.now() / 1000);
+        return json({});
+      }
+      if (path === "contacts" && m === "POST") {
+        const item = {
+          ...body,
+          id: "con_" + randomUUID().replaceAll("-", ""),
+          used_at: 0,
+          created: Math.floor(Date.now() / 1000),
+        };
+        contacts.push(item);
+        return json(item);
+      }
+      if (path.startsWith("contacts/")) {
+        const id = path.slice(9);
+        const i = contacts.findIndex((c) => c.id === id);
+        if (i < 0) return json({ error: { code: "NOT_FOUND" } }, 404);
+        if (m === "DELETE") {
+          contacts.splice(i, 1);
+          return json({});
+        }
+        Object.assign(contacts[i], body);
+        return json(contacts[i]);
+      }
+      if (path === "templates" && m === "POST") {
+        const item = {
+          ...body,
+          id: "tpl_" + randomUUID().replaceAll("-", ""),
+          created: Math.floor(Date.now() / 1000),
+          updated: Math.floor(Date.now() / 1000),
+        };
+        templates.push(item);
+        return json(item);
+      }
+      if (path.startsWith("templates/")) {
+        const id = path.slice(10);
+        const i = templates.findIndex((t) => t.id === id);
+        if (i < 0) return json({ error: { code: "NOT_FOUND" } }, 404);
+        if (m === "DELETE") {
+          templates.splice(i, 1);
+          return json({});
+        }
+        Object.assign(templates[i], body, {
+          updated: Math.floor(Date.now() / 1000),
+        });
+        return json(templates[i]);
+      }
       if (path === "admin/settings") {
         if (m === "PATCH") {
           if ("token" in body) {
@@ -160,6 +272,35 @@ export function previewServer() {
           Object.assign(settings, body);
         }
         return json(settings);
+      }
+      if (path === "schedules") {
+        if (m === "POST") {
+          const item = {
+            repeat: "none",
+            retry_minutes: 10,
+            enabled: true,
+            run_count: 0,
+            ...body,
+            id: "sch_" + randomUUID().replaceAll("-", ""),
+            created: Math.floor(Date.now() / 1000),
+            parts_total: 1,
+            status: "pending",
+          };
+          schedules.push(item);
+          return json(item, 202);
+        }
+        return json({ items: schedules, records: runs });
+      }
+      if (path.startsWith("schedules/")) {
+        const id = path.slice(10);
+        const i = schedules.findIndex((s) => s.id === id);
+        if (i < 0) return json({ error: { code: "NOT_FOUND" } }, 404);
+        if (m === "DELETE") {
+          schedules.splice(i, 1);
+          return json({});
+        }
+        Object.assign(schedules[i], body);
+        return json(schedules[i]);
       }
       if (path === "settings/wifi/test") {
         ssid = body.ssid;

@@ -166,6 +166,281 @@ paths:
               properties:
                 confirm:
                   type: boolean
+  /api/v1/schedules:
+    get:
+      summary: 读取定时短信任务和最近执行记录
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 定时任务与执行记录
+        '403':
+          description: 凭据或权限不符
+    post:
+      summary: 创建一条定时短信，可配置每日/每周重复和失败重试
+      security:
+      - adminSession: []
+      responses:
+        '202':
+          description: 已保存，等待执行时间到达
+        '409':
+          description: 定时任务数量已达上限
+        '422':
+          description: 号码、正文或执行时间无效
+        '507':
+          description: 持久化失败
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to, text, at]
+              properties:
+                to:
+                  type: string
+                text:
+                  type: string
+                at:
+                  type: integer
+                  description: 执行时间，UTC Unix 秒
+                repeat:
+                  type: string
+                  enum: [none, daily, weekly]
+                  default: none
+                retry_minutes:
+                  type: integer
+                  minimum: 0
+                  maximum: 60
+                  default: 10
+                  description: 入队失败后的重试宽限，0 表示不重试
+                enabled:
+                  type: boolean
+                  default: true
+  /api/v1/schedules/{id}:
+    patch:
+      summary: 编辑定时短信、启停或重新设置执行时间
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 已更新
+        '404':
+          description: 任务不存在
+        '422':
+          description: 字段无效
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^sch_[0-9a-f]{32}$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to: {type: string}
+                text: {type: string}
+                at: {type: integer}
+                repeat: {type: string, enum: [none, daily, weekly]}
+                retry_minutes: {type: integer, minimum: 0, maximum: 60}
+                enabled: {type: boolean}
+    delete:
+      summary: 删除或取消一条定时短信，执行记录保留
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 已删除
+        '404':
+          description: 任务不存在
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^sch_[0-9a-f]{32}$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/library:
+    get:
+      summary: 读取联系人和短信模板
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: 联系人数组和模板数组
+  /api/v1/contacts:
+    post:
+      summary: 新增联系人
+      security:
+      - adminSession: []
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, phone]
+              properties:
+                name: {type: string}
+                phone: {type: string}
+                group: {type: string}
+      responses:
+        '200': {description: 已添加}
+        '409': {description: 号码重复}
+        '422': {description: 字段无效}
+  /api/v1/contacts/touch:
+    post:
+      summary: 更新联系人的最近使用时间
+      security:
+      - adminSession: []
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone: {type: string}
+      responses:
+        '200': {description: 已更新}
+  /api/v1/contacts/{id}:
+    patch:
+      summary: 编辑联系人
+      security:
+      - adminSession: []
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已更新}
+        '404': {description: 不存在}
+    delete:
+      summary: 删除联系人
+      security:
+      - adminSession: []
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已删除}
+        '404': {description: 不存在}
+  /api/v1/templates:
+    post:
+      summary: 新增短信模板
+      security:
+      - adminSession: []
+      parameters:
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, text]
+              properties:
+                name: {type: string}
+                text: {type: string}
+      responses:
+        '200': {description: 已添加}
+        '422': {description: 字段无效}
+  /api/v1/templates/{id}:
+    patch:
+      summary: 编辑短信模板
+      security:
+      - adminSession: []
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已更新}
+        '404': {description: 不存在}
+    delete:
+      summary: 删除短信模板
+      security:
+      - adminSession: []
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已删除}
+        '404': {description: 不存在}
+  /api/v1/backup:
+    get:
+      summary: 下载包含 Wi-Fi、云同步、限额、联系人和模板的配置备份
+      security:
+      - adminSession: []
+      responses:
+        '200':
+          description: JSON 配置备份（包含敏感凭据）
+    post:
+      summary: 恢复配置备份
+      security:
+      - adminSession: []
+      parameters:
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200': {description: 已恢复}
+        '422': {description: 备份格式或字段无效}
+        '507': {description: 持久化失败}
+  /api/v1/diagnostics/probe:
+    post:
+      summary: 探测域名 DNS、TCP 连接和可选 TLS 握手
+      security:
+      - adminSession: []
+      parameters:
+      - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, port]
+              properties:
+                host: {type: string}
+                port: {type: integer, minimum: 1, maximum: 65535}
+                tls: {type: boolean}
+      responses:
+        '200': {description: DNS、TCP、TLS 探测结果}
+        '422': {description: 地址或端口无效}
   /device/v1/inbox:
     post:
       operationId: archiveInbox

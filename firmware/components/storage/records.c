@@ -108,7 +108,7 @@ static int frame_read(FILE *f, uint8_t *buf, gw_record_t *rec)
 static bool apply(int kind, cJSON *row, unsigned seq, unsigned off, unsigned size)
 {
     const char *id = strval(row, "id");
-    if (!*id || strlen(id) > 36 || kind < 1 || kind > 4)
+    if (!*id || strlen(id) > 36 || kind < 1 || kind > 7)
         return false;
     int i = record_find(id);
     if (kind == 3) {
@@ -305,7 +305,11 @@ bool record_save(int kind, cJSON *o)
     if (!s)
         return false;
     size_t len = strlen(s), n = 16 + len;
-    unsigned budget = kind == GW_IN ? GW_INBOX_BUDGET + GW_FRAGMENT_BUDGET : kind == GW_AUDIT ? 8 * 1024 : GW_OUTBOX_BUDGET;
+    unsigned budget = kind == GW_IN       ? GW_INBOX_BUDGET + GW_FRAGMENT_BUDGET
+                      : kind == GW_AUDIT  ? 8u * 1024
+                      : kind == GW_SCHED  ? GW_SCHEDULE_BUDGET
+                      : kind == GW_RUN    ? GW_RUN_BUDGET
+                                          : GW_OUTBOX_BUDGET;
     // New admissions preserve space for all pending tasks to reach a terminal state.
     if (kind == GW_OUT && i < 0 &&
         (record_bytes(GW_OUT) + n + 16 * 1024 > budget || free_slot() >= GW_RECORD_SLOTS - 8)) {

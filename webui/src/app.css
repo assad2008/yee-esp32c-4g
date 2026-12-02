@@ -234,6 +234,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .log-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .log-head strong { min-width: 0; overflow-wrap: anywhere; }
 .log-head .tag { flex: none; }
+.sched-text { margin: 0; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .log-reason { margin: 0; color: #9f3440; overflow-wrap: anywhere; }
 .log-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .more { display: block; margin: 11px auto; }

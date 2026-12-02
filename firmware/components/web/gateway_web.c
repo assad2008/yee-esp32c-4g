@@ -8,20 +8,32 @@
 #include "esp_image_format.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_crt_bundle.h"
+#include "esp_timer.h"
+#include "esp_tls.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
+#include "lwip/netdb.h"
 #include "lwip/sockets.h"
+#include "library.h"
 #include "mailbox.h"
 #include "modem_probe.h"
 #include "runtime_status.h"
+#include "scheduler.h"
 #include "ui_manifest.h"
 #include "wifi_manager.h"
 #include <ctype.h>
 #include <math.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <unistd.h>
+#define WEB_BODY_LIMIT (24u * 1024)
 static char asset[161], candidate[161], test_id[33], test_session[33];
 static int64_t test_exp;
 static char ap_nonce[33], request_id[21];
@@ -159,7 +171,8 @@ static esp_err_t desktop_asset(httpd_req_t *r, const char *mime, const char *con
 static bool desktop_path(const char *path)
 {
     static const char *const pages[] = {"/home", "/inbox", "/compose", "/outbox",
-                                        "/settings", "/logs", "/diagnostics"};
+                                        "/scheduled", "/library", "/settings", "/logs",
+                                        "/diagnostics"};
     for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
         if (!strcmp(path, pages[i]))
             return true;
@@ -302,7 +315,8 @@ static const char *message(int n)
 static const char *failure_operation(const char *path)
 {
     // Never record raw URLs, query parameters, credentials or submitted form data.
-    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session",
+    const char *groups[] = {"/outbox", "/inbox", "/sms/preview", "/session", "/schedules",
+        "/library", "/contacts", "/templates", "/backup",
         "/admin/keys", "/admin/settings", "/admin/password", "/admin/assets", "/settings/wifi",
         "/setup", "/diagnostics", "/status"};
     for (size_t i = 0; i < sizeof(groups) / sizeof(*groups); i++) {
@@ -386,6 +400,230 @@ static int save_cloud_settings(cJSON *in)
         return 200;
     }
     return err == ESP_ERR_INVALID_ARG ? 422 : 507;
+}
+static cJSON *backup_export(void)
+{
+    cJSON *out = cJSON_CreateObject();
+    char raw[512];
+    if (!out)
+        return NULL;
+    setnum(out, "version", 1);
+    setnum(out, "created", utc_now());
+    if (gw_config_read("station", raw, sizeof(raw)) == ESP_OK && *raw) {
+        cJSON *wifi = cJSON_Parse(raw);
+        if (cJSON_IsObject(wifi))
+            cJSON_AddItemToObject(out, "wifi", wifi);
+        else
+            cJSON_Delete(wifi);
+    }
+    cJSON *cloud = cloud_config_load();
+    if (cloud)
+        cJSON_AddItemToObject(out, "cloud", cloud);
+    cJSON *settings = cJSON_AddObjectToObject(out, "settings");
+    if (settings) {
+        int offset = 480;
+        if (gw_config_read("utc_offset", raw, sizeof(raw)) == ESP_OK)
+            offset = atoi(raw);
+        setnum(settings, "utc_offset", offset);
+        raw[0] = 0;
+        gw_config_read("asset_base_url", raw, sizeof(raw));
+        setstr(settings, "asset_base_url", raw);
+        int minute, day, client_minute, client_day;
+        mailbox_limits(&minute, &day);
+        mailbox_client_limits(&client_minute, &client_day);
+        setnum(settings, "minute", minute);
+        setnum(settings, "day", day);
+        setnum(settings, "client_minute", client_minute);
+        setnum(settings, "client_day", client_day);
+        setflag(settings, "allow_cellular_sync", cloud_cellular_allowed());
+    }
+    cJSON *library = library_page();
+    if (library)
+        cJSON_AddItemToObject(out, "library", library);
+    return out;
+}
+static int backup_import(const cJSON *in)
+{
+    if (!cJSON_IsObject(in) || numval(in, "version") != 1)
+        return 422;
+    const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(in, "wifi");
+    if (wifi) {
+        if (!cJSON_IsObject(wifi) || strlen(strval(wifi, "ssid")) > 32 ||
+            strlen(strval(wifi, "pass")) > 63)
+            return 422;
+        cJSON *station = cJSON_CreateObject();
+        setstr(station, "ssid", strval(wifi, "ssid"));
+        setstr(station, "pass", strval(wifi, "pass"));
+        char *raw = cJSON_PrintUnformatted(station);
+        bool ok = raw && gw_config_write("station", raw) == ESP_OK;
+        free(raw);
+        cJSON_Delete(station);
+        if (!ok)
+            return 507;
+    }
+    const cJSON *cloud = cJSON_GetObjectItemCaseSensitive(in, "cloud");
+    if (cloud) {
+        cJSON *copy = cJSON_Duplicate(cloud, true);
+        if (!cJSON_IsObject(copy)) {
+            cJSON_Delete(copy);
+            return 422;
+        }
+        if (!*strval(copy, "token")) {
+            cJSON *previous = cloud_config_load();
+            setstr(copy, "token", strval(previous, "token"));
+            cJSON_Delete(previous);
+        }
+        esp_err_t err = cloud_config_save(copy);
+        cJSON_Delete(copy);
+        if (err == ESP_ERR_INVALID_ARG)
+            return 422;
+        if (err != ESP_OK)
+            return 507;
+        cloud_notify_config();
+    }
+    const cJSON *settings = cJSON_GetObjectItemCaseSensitive(in, "settings");
+    if (settings) {
+        if (!cJSON_IsObject(settings))
+            return 422;
+        const cJSON *asset_value = cJSON_GetObjectItemCaseSensitive(settings, "asset_base_url");
+        if (asset_value) {
+            if (!cJSON_IsString(asset_value) ||
+                (*asset_value->valuestring && !web_asset_url(asset_value->valuestring)))
+                return 422;
+            if (gw_config_write("asset_base_url", asset_value->valuestring) != ESP_OK)
+                return 507;
+            snprintf(asset, sizeof(asset), "%s", asset_value->valuestring);
+        }
+        const cJSON *zone = cJSON_GetObjectItemCaseSensitive(settings, "utc_offset");
+        if (zone) {
+            if (!cJSON_IsNumber(zone) || zone->valueint < -720 || zone->valueint > 840 ||
+                zone->valueint % 15)
+                return 422;
+            char value[8];
+            snprintf(value, sizeof(value), "%d", zone->valueint);
+            if (gw_config_write("utc_offset", value) != ESP_OK)
+                return 507;
+        }
+        const cJSON *minute = cJSON_GetObjectItemCaseSensitive(settings, "minute");
+        const cJSON *day = cJSON_GetObjectItemCaseSensitive(settings, "day");
+        const cJSON *client_minute = cJSON_GetObjectItemCaseSensitive(settings, "client_minute");
+        const cJSON *client_day = cJSON_GetObjectItemCaseSensitive(settings, "client_day");
+        if (minute || day || client_minute || client_day) {
+            int m = minute && cJSON_IsNumber(minute) ? minute->valueint : 5;
+            int d = day && cJSON_IsNumber(day) ? day->valueint : 50;
+            int cm = client_minute && cJSON_IsNumber(client_minute) ? client_minute->valueint : 3;
+            int cd = client_day && cJSON_IsNumber(client_day) ? client_day->valueint : 30;
+            if (m < 1 || m > 100 || d < m || d > 10000 || cm < 1 || cm > 100 ||
+                cd < cm || cd > 10000)
+                return 422;
+            char value[56];
+            snprintf(value, sizeof(value), "%d/%d/%d/%d", m, d, cm, cd);
+            if (gw_config_write("limits", value) != ESP_OK)
+                return 507;
+        }
+        const cJSON *cellular = cJSON_GetObjectItemCaseSensitive(settings, "allow_cellular_sync");
+        if (cellular) {
+            if (!cJSON_IsBool(cellular))
+                return 422;
+            if (cloud_set_cellular_allowed(cJSON_IsTrue(cellular)) != ESP_OK)
+                return 507;
+        }
+    }
+    const cJSON *library = cJSON_GetObjectItemCaseSensitive(in, "library");
+    if (library) {
+        int status = library_import(library);
+        if (status)
+            return status;
+    }
+    return 200;
+}
+static int network_probe(const cJSON *in, cJSON **out)
+{
+    const char *host = strval(in, "host");
+    int port = numval(in, "port");
+    bool want_tls = flag(in, "tls");
+    if (!*host || strlen(host) > 120 || port < 1 || port > 65535 ||
+        strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") !=
+            strlen(host))
+        return 422;
+    *out = cJSON_CreateObject();
+    if (!*out)
+        return 507;
+    cJSON *dns = cJSON_AddObjectToObject(*out, "dns");
+    cJSON *tcp = cJSON_AddObjectToObject(*out, "tcp");
+    cJSON *tls = cJSON_AddObjectToObject(*out, "tls");
+    char port_text[8];
+    snprintf(port_text, sizeof(port_text), "%d", port);
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM},
+                    *resolved = NULL;
+    int64_t start = esp_timer_get_time() / 1000;
+    int error = getaddrinfo(host, port_text, &hints, &resolved);
+    bool dns_ok = error == 0 && resolved != NULL;
+    setflag(dns, "ok", dns_ok);
+    setnum(dns, "ms", esp_timer_get_time() / 1000 - start);
+    if (!dns_ok) {
+        setstr(dns, "error", "dns_failed");
+        setflag(tcp, "ok", false);
+        setstr(tcp, "error", "dns_failed");
+        setflag(tls, "ok", false);
+        setstr(tls, "error", "dns_failed");
+        if (resolved)
+            freeaddrinfo(resolved);
+        return 200;
+    }
+    struct sockaddr_in target;
+    memcpy(&target, resolved->ai_addr, sizeof(target));
+    char address[16];
+    inet_ntoa_r(target.sin_addr, address, sizeof(address));
+    setstr(dns, "address", address);
+    freeaddrinfo(resolved);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    bool tcp_ok = false;
+    if (fd >= 0) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        start = esp_timer_get_time() / 1000;
+        int connected = connect(fd, (struct sockaddr *)&target, sizeof(target));
+        if (!connected)
+            tcp_ok = true;
+        else if (errno == EINPROGRESS) {
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(fd, &writable);
+            struct timeval timeout = {.tv_sec = 3};
+            if (select(fd + 1, NULL, &writable, NULL, &timeout) > 0) {
+                int socket_error = 0;
+                socklen_t length = sizeof(socket_error);
+                if (!getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length))
+                    tcp_ok = socket_error == 0;
+            }
+        }
+        close(fd);
+    }
+    setflag(tcp, "ok", tcp_ok);
+    setnum(tcp, "ms", esp_timer_get_time() / 1000 - start);
+    if (!tcp_ok)
+        setstr(tcp, "error", "tcp_failed");
+    setflag(tls, "ok", false);
+    if (!want_tls) {
+        setstr(tls, "error", "not_requested");
+        return 200;
+    }
+    if (!tcp_ok) {
+        setstr(tls, "error", "tcp_failed");
+        return 200;
+    }
+    esp_tls_cfg_t cfg = {
+        .timeout_ms = 3000, .crt_bundle_attach = esp_crt_bundle_attach};
+    esp_tls_t *session = esp_tls_init();
+    start = esp_timer_get_time() / 1000;
+    bool tls_ok = session && esp_tls_conn_new_sync(host, strlen(host), port, &cfg, session) == 0;
+    if (session)
+        esp_tls_conn_destroy(session);
+    setflag(tls, "ok", tls_ok);
+    setnum(tls, "ms", esp_timer_get_time() / 1000 - start);
+    if (!tls_ok)
+        setstr(tls, "error", "tls_failed");
+    return 200;
 }
 static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, cJSON **out, bool form)
 {
@@ -471,6 +709,43 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
     }
     if (machine)
         return 403;
+    if (get && !strcmp(p, "/backup")) {
+        httpd_resp_set_hdr(r, "Content-Disposition", "attachment; filename=\"gateway-backup.json\"");
+        *out = backup_export();
+        return *out ? 200 : 507;
+    }
+    if (post && !strcmp(p, "/backup"))
+        return backup_import(in);
+    if (get && !strcmp(p, "/schedules")) {
+        *out = scheduler_page();
+        return 200;
+    }
+    if (post && !strcmp(p, "/schedules"))
+        return scheduler_create(in, out);
+    if (patch && !strncmp(p, "/schedules/", 11))
+        return scheduler_update(p + 11, in, out);
+    if (del && !strncmp(p, "/schedules/", 11))
+        return scheduler_cancel(p + 11);
+    if (get && !strcmp(p, "/library")) {
+        *out = library_page();
+        return *out ? 200 : 507;
+    }
+    if (post && !strcmp(p, "/contacts"))
+        return library_create("contacts", in, out);
+    if (post && !strcmp(p, "/contacts/touch")) {
+        library_touch(strval(in, "phone"));
+        return 200;
+    }
+    if (patch && !strncmp(p, "/contacts/", 10))
+        return library_update("contacts", p + 10, in, out);
+    if (del && !strncmp(p, "/contacts/", 10))
+        return library_delete("contacts", p + 10);
+    if (post && !strcmp(p, "/templates"))
+        return library_create("templates", in, out);
+    if (patch && !strncmp(p, "/templates/", 11))
+        return library_update("templates", p + 11, in, out);
+    if (del && !strncmp(p, "/templates/", 11))
+        return library_delete("templates", p + 11);
     if (post && !strncmp(p, "/outbox/out_", 12) && strlen(p) == 51 && !strcmp(p + 44, "/cancel")) {
         char id[37];
         memcpy(id, p + 8, 36);
@@ -481,6 +756,8 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         auth_logout(r);
         return 200;
     }
+    if (post && !strcmp(p, "/diagnostics/probe"))
+        return network_probe(in, out);
     if (get && !strcmp(p, "/diagnostics/audit")) {
         *out = mailbox_audit_page();
         return 200;
@@ -827,7 +1104,7 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
         return json_response(r, 404, NULL);
     if (form && !form_origin_allowed(r, http))
         return json_response(r, 403, NULL);
-    if (r->content_len > 4096)
+    if (r->content_len > WEB_BODY_LIMIT)
         return json_response(r, 413, NULL);
     cJSON *in = NULL, *out = NULL;
     if (r->content_len) {
@@ -921,7 +1198,7 @@ static esp_err_t handle_request(httpd_req_t *r)
     }
 
     char *body = NULL;
-    if (r->content_len && r->content_len <= 4096) {
+    if (r->content_len && r->content_len <= WEB_BODY_LIMIT) {
         body = malloc(r->content_len + 1);
         if (body) {
             size_t offset = 0;

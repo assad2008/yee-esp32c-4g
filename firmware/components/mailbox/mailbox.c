@@ -10,6 +10,10 @@ static char sim_id[65];
 static bool registered, pdu_mode;
 static const char *rx_mode = "initializing";
 static int rssi = -1, queue_high_water;
+#define SIGNAL_HISTORY 12
+static int signal_history[SIGNAL_HISTORY];
+static unsigned signal_count, signal_next;
+static int64_t signal_sampled;
 const char *mailbox_sim(void) { return sim_id; } // Only used by modem task.
 void mailbox_radio(const char *id, bool reg, bool pdu, const char *rx, int signal)
 {
@@ -32,6 +36,13 @@ void mailbox_radio(const char *id, bool reg, bool pdu, const char *rx, int signa
     pdu_mode = pdu;
     rx_mode = rx;
     rssi = signal;
+    if (signal >= 0 && (signal_count == 0 || monotime() - signal_sampled >= 300)) {
+        signal_history[signal_next] = signal;
+        signal_next = (signal_next + 1) % SIGNAL_HISTORY;
+        if (signal_count < SIGNAL_HISTORY)
+            signal_count++;
+        signal_sampled = monotime();
+    }
     records_unlock();
 }
 static bool active(const cJSON *o)
@@ -565,6 +576,11 @@ cJSON *mailbox_status(void)
     setnum(o, "cloud_pending", pending);
     setnum(o, "inbox_bytes", record_bytes(GW_IN));
     setnum(o, "outbox_bytes", record_bytes(GW_OUT));
+    cJSON *history = cJSON_AddArrayToObject(o, "signal_history");
+    for (unsigned i = 0; i < signal_count; i++) {
+        unsigned at = (signal_next + SIGNAL_HISTORY - signal_count + i) % SIGNAL_HISTORY;
+        cJSON_AddItemToArray(history, cJSON_CreateNumber(signal_history[at]));
+    }
     return o;
 }
 static bool save_audit(const char *req, const char *owner, const char *path, int result, const char *error)
@@ -726,8 +742,7 @@ int mailbox_cancel(const char *id)
     return result;
 }
 bool mailbox_part(cJSON *r, const char *state, int mr, const char *error)
-{
-    records_lock();
+{    records_lock();
     bool arming = !strcmp(state, "armed");
     int before = numval(r, "parts_submitted");
     bool valid = true;
@@ -778,6 +793,66 @@ bool mailbox_part(cJSON *r, const char *state, int mr, const char *error)
     valid = valid && flag(r, "armed") == arming && !strcmp(strval(r, "status"), expected) &&
             numval(r, "parts_submitted") == before + (!strcmp(state, "submitted"));
     bool ok = valid && record_save(GW_OUT, r);
+    records_unlock();
+    return ok;
+}
+bool mailbox_delivery(int mr, int status, const char *delivered_at)
+{
+    records_lock();
+    int best = -1;
+    unsigned best_seq = 0;
+    for (int i = 0; i < record_slots(); i++) {
+        if (record_kind(i) != GW_OUT)
+            continue;
+        cJSON *r = record_get(i);
+        if (!r)
+            continue;
+        cJSON *parts = cJSON_GetObjectItem(r, "parts"), *part = NULL;
+        bool found = false;
+        cJSON_ArrayForEach(part, parts)
+            if (numval(part, "mr") == mr && !strcmp(strval(part, "state"), "submitted") &&
+                !cJSON_HasObjectItem(part, "delivery")) {
+                found = true;
+                break;
+            }
+        if (found && record_seq(i) > best_seq) {
+            best_seq = record_seq(i);
+            best = i;
+        }
+        cJSON_Delete(r);
+    }
+    bool ok = false;
+    if (best >= 0) {
+        cJSON *r = record_get(best);
+        if (!r) {
+            records_unlock();
+            return false;
+        }
+        cJSON *parts = cJSON_GetObjectItem(r, "parts");
+        cJSON *part = NULL;
+        cJSON_ArrayForEach(part, parts)
+            if (numval(part, "mr") == mr && !strcmp(strval(part, "state"), "submitted") &&
+                !cJSON_HasObjectItem(part, "delivery")) {
+                setstr(part, "delivery", status == 0 ? "delivered" : "delivery_failed");
+                setnum(part, "delivery_code", status);
+                if (delivered_at && *delivered_at)
+                    setstr(part, "delivery_at", delivered_at);
+                break;
+            }
+        int total = numval(r, "parts_total"), delivered = 0, failed = 0;
+        cJSON_ArrayForEach(part, parts) {
+            const char *state = strval(part, "delivery");
+            if (!strcmp(state, "delivered"))
+                delivered++;
+            else if (!strcmp(state, "delivery_failed"))
+                failed++;
+        }
+        setstr(r, "delivery_status",
+               failed ? "failed" : delivered && delivered == total ? "delivered"
+                                       : delivered ? "partial" : "unconfirmed");
+        ok = record_save(GW_OUT, r);
+        cJSON_Delete(r);
+    }
     records_unlock();
     return ok;
 }

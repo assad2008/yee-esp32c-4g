@@ -15,6 +15,7 @@ cJSON *mailbox_audit_page(void);
 void mailbox_recover(void);
 int mailbox_cancel(const char *id);
 bool mailbox_part(cJSON *job, const char *state, int mr, const char *error);
+bool mailbox_delivery(int mr, int status, const char *delivered_at);
 const char *mailbox_sim(void);
 void mailbox_client_limits(int *minute, int *day);
 void mailbox_limits(int *minute, int *day);

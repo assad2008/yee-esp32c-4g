@@ -122,6 +122,12 @@ static void on_line(gw_at_kind_t k, const char *line, void *unused)
         else
             direct_loss(1);
         break;
+    case GW_AT_REPORT_PDU: {
+        gw_status_t report;
+        if (gw_status_decode(line, &report))
+            mailbox_delivery(report.mr, report.status, report.delivered_at);
+        break;
+    }
     case GW_AT_PROMPT:
         result.prompt = true;
         break;
@@ -322,12 +328,20 @@ static bool select_bank(const char *b)
 }
 static bool scan_bank(const char *b, bool read_supported);
 static bool read_test(void) { return command("AT+CMGR=?", NULL, 2000); }
-static bool stored_notice(void) { return command("AT+CNMI=2,1,0,0,0", NULL, 2000); }
+static bool cnmi(int mt)
+{
+    char cmd[32], fallback[32];
+    snprintf(cmd, sizeof(cmd), "AT+CNMI=2,%d,0,2,0", mt);
+    if (command(cmd, NULL, 2000))
+        return true;
+    snprintf(fallback, sizeof(fallback), "AT+CNMI=2,%d,0,0,0", mt);
+    return command(fallback, NULL, 2000);
+}
+static bool stored_notice(void) { return cnmi(1); }
 static bool direct_mode(void)
 {
     int mode, mt;
-    return command("AT+CNMI=2,2,0,0,0", NULL, 2000) &&
-           command("AT+CNMI?", "+CNMI:", 2000) &&
+    return cnmi(2) && command("AT+CNMI?", "+CNMI:", 2000) &&
            sscanf(result.line, "+CNMI: %d,%d", &mode, &mt) == 2 && mode == 2 && mt == 2;
 }
 static void poll_radio(void)

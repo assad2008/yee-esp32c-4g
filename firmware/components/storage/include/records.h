@@ -17,4 +17,4 @@ int record_kind(int slot);
 unsigned record_bytes(int kind);
 bool record_save(int kind, cJSON *row);
 bool record_drop(int slot);
-enum { GW_IN = 1, GW_OUT = 2, GW_AUDIT = 4 };
+enum { GW_IN = 1, GW_OUT = 2, GW_AUDIT = 4, GW_SCHED = 6, GW_RUN = 7 };

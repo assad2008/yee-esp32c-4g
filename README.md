@@ -1,6 +1,6 @@
 # YeeESP32C4G 短信网关
 
-基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地。配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。上报地址、设备 ID、令牌、历史页地址及穿透入口可在「系统设置」中维护，也可继续使用 USB 配网工具写入。管理员可在「系统设置 → 云同步策略」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
+基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地。配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。上报地址、设备 ID、令牌、历史页地址及穿透入口可在「系统设置」中维护，也可继续使用 USB 配网工具写入。管理员可在「系统设置 → 云同步策略」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。管理员还可以创建一次性、每日或每周重复的定时短信，到点后自动加入发件队列，并保留执行记录；联系人和短信模板可在本机维护，配置支持备份与恢复。发件箱可接收运营商送达回执，设备信息页提供 DNS/TCP/TLS 网络探测和近期信号历史。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
 
 ## 开始使用
 
@@ -82,6 +82,8 @@ Invoke-RestMethod -Uri "$env:SMS_BASE_URL/api/v1/outbox/$($job.id)" -Headers @{ 
 | [`firmware/main`](firmware/main)、[`network`](firmware/components/network) | 启动恢复、USB 配网、限时热点、后台 Wi-Fi 扫描、STA 试连与回退、SNTP |
 | [`modem`](firmware/components/modem)、[`sms`](firmware/components/sms) | UART 单任务、主动上报分流、SM/ME 补扫与读槽核对、GSM-7/UCS-2、长短信分片 |
 | [`mailbox`](firmware/components/mailbox)、[`storage`](firmware/components/storage) | 幂等发件、SIM 指纹绑定、预提交落盘、状态恢复、来信组装、容量管理与审计 |
+| [`scheduler`](firmware/components/scheduler) | 定时短信、每日/每周重复、重试配置和执行记录 |
+| [`library`](firmware/components/library) | 联系人和短信模板的本地持久化与校验 |
 | [`web`](firmware/components/web)、[`webui`](webui) | 板载配网页和管理界面、管理员认证、机器 Key、静态资源构建 |
 | [`cloud_sync`](firmware/components/cloud_sync)、[`cloud`](cloud)、[`deploy`](deploy) | HTTPS 补传、同步回执、D1 迁移、Access 身份校验、历史查询和穿透配置示例 |
 | [`tools`](tools)、[`tests/host`](tests/host) | USB 配置、证书生成、构建检查、模拟设备和回归测试 |

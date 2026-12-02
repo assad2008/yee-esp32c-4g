@@ -237,8 +237,7 @@ static void decode_timestamp(const uint8_t *raw, char out[21])
     snprintf(out, 21, "%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, minutes / 60, minutes % 60, sec);
 }
 bool gw_decode(const char *hex, gw_deliver_t *o)
-{
-    uint8_t buf[256];
+{    uint8_t buf[256];
     size_t len = strlen(hex), n = len / 2;
     if (len % 2 || n < 13 || n > sizeof(buf))
         return false;
@@ -313,5 +312,37 @@ bool gw_decode(const char *hex, gw_deliver_t *o)
     for (unsigned j = skip; j < bytes; j += 2)
         if (!append(&s, &left, (ud[j] << 8) | ud[j + 1]))
             return false;
+    return true;
+}
+
+bool gw_status_decode(const char *hex, gw_status_t *o)
+{
+    uint8_t buf[256];
+    size_t len = strlen(hex), n = len / 2;
+    if (!o || len % 2 || n < 13 || n > sizeof(buf))
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        int h = nibble(hex[2 * i]), l = nibble(hex[2 * i + 1]);
+        if (h < 0 || l < 0)
+            return false;
+        buf[i] = (h << 4) | l;
+    }
+    size_t i = 1 + buf[0];
+    if (i + 2 > n || (buf[i] & 3) != 2)
+        return false;
+    i++;
+    unsigned mr = buf[i++];
+    if (i + 2 > n)
+        return false;
+    unsigned digits = buf[i++], type = buf[i++], addr = (digits + 1) / 2;
+    (void)type;
+    if (digits > 40 || i + addr + 15 > n)
+        return false;
+    i += addr;
+    memset(o, 0, sizeof(*o));
+    o->mr = (int)mr;
+    decode_timestamp(buf + i, o->delivered_at);
+    i += 7 + 7;
+    o->status = buf[i];
     return true;
 }

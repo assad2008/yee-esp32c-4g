@@ -44,5 +44,11 @@ int main(void)
     CHECK(gw_decode("00000B912120550521F300004220030050002305E8329BFD06", &msg));
     CHECK(!*msg.carrier_at && !strcmp(msg.text, "hello")); // February 30, body still usable.
     CHECK(!gw_decode("FFFFFFFF", &msg));
+    gw_status_t report;
+    CHECK(gw_status_decode("00062A0B912120550521F3621103120000006211031200000000", &report));
+    CHECK(report.mr == 42 && report.status == 0 && *report.delivered_at);
+    CHECK(gw_status_decode("00062A0B912120550521F3621103120000006211031200000001", &report));
+    CHECK(report.status == 1);
+    CHECK(!gw_status_decode("FFFFFFFF", &report));
     return 0;
 }

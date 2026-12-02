@@ -14,6 +14,11 @@
     mailbox: "",
     cursor: null,
     draft: { to: "", text: "", key: "" },
+    library: { contacts: [], templates: [] },
+    libraryEdit: null,
+    scheduleEdit: null,
+    scheduleItems: [],
+    probe: null,
     timer: 0,
   };
   const paths = {
@@ -29,6 +34,8 @@
     chip: "M6 6h12v12H6z M9 2v4 M15 2v4 M9 18v4 M15 18v4 M2 9h4 M2 15h4 M18 9h4 M18 15h4",
     mail: "M3 5h18v14H3z M3 6l9 7 9-7",
     clock: "M12 3a9 9 0 1 0 .1 0 M12 7v6l4 2",
+    calendar: "M4 6h16v15H4z M8 3v6 M16 3v6 M4 10h16",
+    book: "M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4z M20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z",
     logout: "M9 4H4v16h5 M10 12h11 M17 8l4 4-4 4",
   };
   const icon = (k) =>
@@ -90,13 +97,21 @@
     IDEMPOTENCY_CONFLICT: "本次请求编号已绑定其他内容。",
     STATE_CONFLICT: "读状态已在另一端更新，请刷新。",
     CONFLICT: "当前状态无法执行此操作。",
+    SCHEDULE_PAST: "执行时间必须晚于当前设备时间。",
+    SCHEDULE_FULL: "定时短信数量已达上限，请先删除旧任务。",
+    SCHEDULE_EXPIRED: "已错过执行时间，设备未能在宽限期内发送。",
+    SEND_FAILED: "无法加入发件队列，请稍后重试。",
+    LIBRARY_FULL: "联系人或模板数量已达上限。",
+    DUPLICATE_CONTACT: "该号码已在联系人中。",
     NOT_FOUND: "记录已删除或不存在。",
   };
   const labels = {
     home: "设备概览",
     inbox: historyOnly ? "云端收件历史" : "收件箱",
     compose: "写短信",
+    scheduled: "定时短信",
     outbox: "发件箱",
+    library: "联系人与模板",
     settings: "系统设置",
     logs: "操作日志",
     diagnostics: "设备信息",
@@ -108,6 +123,8 @@
         ["inbox", "inbox"],
         ["compose", "write"],
         ["outbox", "outbox"],
+        ["scheduled", "calendar"],
+        ["library", "book"],
         ["settings", "settings"],
         ["logs", "clock"],
         ["diagnostics", "chip"],
@@ -131,6 +148,10 @@
     onNavigation();
   }
   const word = (s) => words[s] || s || "—";
+  const deliveryText = (s) =>
+    ({ delivered: "已送达", partial: "部分送达", failed: "送达失败", delivery_failed: "送达失败", unconfirmed: "未确认" })[s] ||
+    s ||
+    "未确认";
   const tag = (s, cls = "") =>
     `<span class="tag ${cls}"><i class="dot"></i>${esc(s)}</span>`;
   const num = (n, unit = "") => `${Number(n || 0).toLocaleString()}${unit}`;
@@ -144,9 +165,52 @@
       timeZone: "UTC",
     });
   };
+  const offsetMinutes = () => Number(app.settings?.utc_offset ?? 480);
+  const zoneText = () => {
+    const offset = offsetMinutes(),
+      sign = offset < 0 ? "-" : "+",
+      minutes = Math.abs(offset);
+    return `UTC${sign}${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  };
+  const localInputValue = (v) => {
+    if (!v) return "";
+    return new Date((Number(v) + offsetMinutes() * 60) * 1000)
+      .toISOString()
+      .slice(0, 16);
+  };
+  const epochFromLocalInput = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(v || ""));
+    if (!m) return 0;
+    return (
+      Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 1000) -
+      offsetMinutes() * 60
+    );
+  };
   const empty = (s) => `<div class="empty">${icon("inbox")}${esc(s)}</div>`;
   const field = (name, label, type = "text", attr = "") =>
     `<label class="field">${label}<input name="${name}" type="${type}" ${attr}></label>`;
+  const contactList = () => {
+    const contacts = app.library?.contacts || [];
+    return contacts.length
+      ? `<datalist id="contact-list">${contacts
+          .map(
+            (c) =>
+              `<option value="${esc(c.phone)}">${esc(c.name)}</option>`,
+          )
+          .join("")}</datalist>`
+      : "";
+  };
+  const templatePicker = () => {
+    const templates = app.library?.templates || [];
+    return templates.length
+      ? `<label class="field">插入模板<select data-template><option value="">选择模板…</option>${templates
+          .map(
+            (t) =>
+              `<option value="${esc(t.id)}">${esc(t.name)}</option>`,
+          )
+          .join("")}</select></label>`
+      : "";
+  };
   const kv = (label, value) =>
     `<div class="kv"><span class="muted">${esc(label)}</span><strong>${esc(value)}</strong></div>`;
   const title = (name, note, action = "") =>
@@ -210,7 +274,7 @@
       `<a class="navlink ${page === route ? "active" : ""}" href="/${route}" data-route ${page === route ? 'aria-current="page"' : ""}>${icon(glyph)}${labels[route]}</a>`;
     const navigation = historyOnly
       ? navs.map(link).join("")
-      : `${link(navs[2])}<div class="nav-group">${[navs[0], navs[1], navs[3]].map(link).join("")}</div><div class="nav-group">${navs.slice(4).map(link).join("")}</div>`;
+      : `${[navs[2], navs[4]].map(link).join("")}<div class="nav-group">${[navs[0], navs[1], navs[3]].map(link).join("")}</div><div class="nav-group">${navs.slice(5).map(link).join("")}</div>`;
     const device = historyOnly ? "云端历史" : app.status?.network?.hostname || "本机设备";
     const connection = app.status && !historyOnly
       ? `<span class="top-connection ${app.status.wifi_has_ip ? "online" : ""}"><i class="dot"></i>${app.status.wifi_has_ip ? "局域网已连接" : "局域网未就绪"}</span>`
@@ -330,14 +394,15 @@
          "分片",
          `${r.parts_received}/${r.parts_total}${r.missing?.length ? " · 缺少 " + r.missing.join("、") : ""}`,
        )
-     : kv("提交进度", `${r.parts_submitted}/${r.parts_total} 段 · 送达未确认`) +
+     : kv("提交进度", `${r.parts_submitted}/${r.parts_total} 段`) +
+       kv("送达状态", deliveryText(r.delivery_status)) +
        kv("来源", r.owner) +
        kv("任务编号", r.id) +
        (r.parts || [])
          .map((p) =>
            kv(
              `第 ${p.number} 段`,
-             `${word(p.state)}${p.mr >= 0 ? " · MR " + p.mr : ""}${p.submitted_at ? " · " + date(p.submitted_at) : ""}`,
+             `${word(p.state)}${p.delivery ? " · " + deliveryText(p.delivery) : ""}${p.mr >= 0 ? " · MR " + p.mr : ""}${p.submitted_at ? " · " + date(p.submitted_at) : ""}${p.delivery_at ? " · " + date(p.delivery_at) : ""}`,
            ),
          )
          .join("") +
@@ -351,10 +416,107 @@
     return (
       title("写短信", "确认号码与预估分段后提交。") +
       `<form id="compose" class="compose-grid">
-       <section class="panel">${field("to", "收件号码", "tel", `value="${esc(app.draft.to)}" placeholder="+86 或国内手机号" required`)}
+       <section class="panel">${templatePicker()}${contactList()}${field("to", "收件号码", "tel", `value="${esc(app.draft.to)}" list="contact-list" placeholder="+86 或国内手机号" required`)}
        <label class="field">短信正文<textarea name="text" rows="9" required placeholder="输入要发送的内容…">${esc(app.draft.text)}</textarea></label></section>
        <section class="panel compose-review">${heading("发送预览")}<output id="preview">填写正文后显示编码与分段</output>${submit("确认发送")}</section>
       </form>`
+    );
+  }
+  function scheduledPage(data) {
+    const items = [...(data.items || [])],
+      runs = [...(data.records || [])].sort(
+        (a, b) => (b.created || 0) - (a.created || 0),
+      ),
+      now = app.status?.now,
+      trusted = app.status?.time_trusted && now,
+      pending = items
+        .filter((s) => s.status === "pending")
+        .sort((a, b) => (a.at || 0) - (b.at || 0)),
+      finished = items
+        .filter((s) => s.status !== "pending")
+        .sort(
+          (a, b) =>
+            (b.executed_at || b.created || 0) -
+            (a.executed_at || a.created || 0),
+        );
+    app.scheduleItems = items;
+    const repeatText = { none: "不重复", daily: "每天", weekly: "每周" };
+    const statusTag = (s) =>
+      s.enabled === false && s.status === "pending"
+        ? tag("已停用", "")
+        : s.status === "pending"
+          ? tag("待执行", "wait")
+          : s.status === "done"
+            ? tag("已加入队列", "good")
+            : tag("失败", "bad");
+    const scheduleRow = (s) => `<div class="log-row">
+      <div class="log-head"><strong>${esc(s.to)}</strong>${statusTag(s)}</div>
+      <p class="sched-text">${esc(s.text)}</p>
+      <span class="log-meta">计划 ${esc(date(s.at))} · ${esc(repeatText[s.repeat] || "不重复")} · ${num(s.parts_total || 1, " 段")} · 已执行 ${num(s.run_count || 0, " 次")}${s.executed_at ? ` · 最近执行 ${esc(date(s.executed_at))}` : ""}</span>
+      ${s.error ? `<p class="log-reason">${esc(errors[s.error] || s.error)}</p>` : ""}
+      <div class="actions">${s.outbox_id ? `<a href="/outbox/${esc(s.outbox_id)}" data-route>查看发件任务</a>` : ""}<button type="button" data-schedule-edit="${esc(s.id)}" class="ghost">编辑</button>${s.status === "pending" ? `<button type="button" data-schedule-toggle="${esc(s.id)}">${s.enabled === false ? "启用" : "停用"}</button>` : ""}<button type="button" data-schedule="${esc(s.id)}" class="danger">删除</button></div>
+    </div>`;
+    const runRow = (r) => `<div class="log-row">
+      <div class="log-head"><strong>${esc(r.to)}</strong>${r.status === "accepted" ? tag("已加入队列", "good") : tag("失败", "bad")}</div>
+      <p class="sched-text">${esc(r.text)}</p>
+      <span class="log-meta">计划 ${esc(date(r.scheduled_at))} · 执行 ${esc(date(r.created))}${r.outbox_id ? ` · <a href="/outbox/${esc(r.outbox_id)}" data-route>发件任务</a>` : ""}</span>
+      ${r.error ? `<p class="log-reason">${esc(errors[r.error] || r.error)}</p>` : ""}
+    </div>`;
+    const editing = app.scheduleEdit,
+      atValue = editing ? localInputValue(editing.at) : "",
+      repeat = editing?.repeat || "none",
+      retry = Number(editing?.retry_minutes ?? 10),
+      min = trusted ? localInputValue(now + 60) : "",
+      formTitle = editing ? "编辑定时短信" : "新增定时短信",
+      formSubmit = editing ? "保存修改" : "创建定时短信";
+    return (
+      title(
+        "定时短信",
+        "设置执行时间，到点后自动加入发件队列。",
+        button("refresh", icon("refresh") + " 刷新"),
+      ) +
+      section(
+        formTitle,
+        `<form id="scheduled">${templatePicker()}${contactList()}<div class="two">${field("to", "收件号码", "tel", `value="${esc(editing?.to || "")}" list="contact-list" placeholder="+86 或国内手机号" required`)}${field("at", "执行时间", "datetime-local", `value="${esc(atValue)}" required${min ? ` min="${min}"` : ""}`)}</div><label class="field">短信正文<textarea name="text" rows="5" required placeholder="输入到点后发送的内容…">${esc(editing?.text || "")}</textarea></label><div class="two"><label class="field">重复<select name="repeat"><option value="none" ${repeat === "none" ? "selected" : ""}>不重复</option><option value="daily" ${repeat === "daily" ? "selected" : ""}>每天</option><option value="weekly" ${repeat === "weekly" ? "selected" : ""}>每周</option></select></label>${field("retry_minutes", "失败重试（分钟）", "number", `min=0 max=60 required value=${retry}`)}</div><p class="hint">设备时间：${trusted ? esc(date(now)) : "等待校时"} · 显示时区 ${zoneText()}${trusted ? "" : " · 取得可信时间后才会执行"}</p><p class="hint">重复任务每次执行后自动计算下一次；失败重试 0–60 分钟，0 表示不重试。</p><div class="actions">${submit(formSubmit)}${editing ? button("cancel-schedule-edit", "取消修改", "ghost") : ""}</div></form>`,
+      ) +
+      `<div class="cols"><div>${section("待执行", pending.length ? `<div class="log">${pending.map(scheduleRow).join("")}</div>` : empty("暂无待执行任务"))}${section("已结束", finished.length ? `<div class="log">${finished.map(scheduleRow).join("")}</div>` : empty("暂无已结束任务"))}</div><div>${section("执行记录", runs.length ? `<div class="log">${runs.map(runRow).join("")}</div>` : empty("暂无执行记录"))}</div></div>`
+    );
+  }
+  function libraryPage() {
+    const contacts = [...(app.library?.contacts || [])].sort(
+        (a, b) =>
+          (b.used_at || 0) - (a.used_at || 0) ||
+          String(a.name || "").localeCompare(String(b.name || "")),
+      ),
+      templates = [...(app.library?.templates || [])].sort((a, b) =>
+        String(a.name || "").localeCompare(String(b.name || "")),
+      ),
+      editing = app.libraryEdit,
+      editContact = editing?.kind === "contacts" ? editing.item : null,
+      editTemplate = editing?.kind === "templates" ? editing.item : null;
+    const contactRow = (c) => `<div class="log-row">
+      <div class="log-head"><strong>${esc(c.name)}</strong>${tag(c.group || "未分组", "")}</div>
+      <span class="log-meta">${esc(c.phone)} · ${c.used_at ? "最近使用 " + esc(date(c.used_at)) : "尚未使用"}</span>
+      <div class="actions"><button type="button" data-library-edit="contacts:${esc(c.id)}" class="ghost">编辑</button><button type="button" data-library-delete="contacts:${esc(c.id)}" class="danger">删除</button></div>
+    </div>`;
+    const templateRow = (t) => `<div class="log-row">
+      <div class="log-head"><strong>${esc(t.name)}</strong></div>
+      <p class="sched-text">${esc(t.text)}</p>
+      <div class="actions"><button type="button" data-library-edit="templates:${esc(t.id)}" class="ghost">编辑</button><button type="button" data-library-delete="templates:${esc(t.id)}" class="danger">删除</button></div>
+    </div>`;
+    return (
+      title(
+        "联系人与模板",
+        "常用号码和短信模板会保存在本机，写短信和定时短信页面可直接选用。",
+        button("refresh", icon("refresh") + " 刷新"),
+      ) +
+      `<div class="cols"><div>${section(
+        editContact ? "编辑联系人" : "新增联系人",
+        `<form id="contact">${field("name", "名称", "text", `required maxlength=40 value="${esc(editContact?.name || "")}"`)}${field("phone", "手机号", "tel", `required value="${esc(editContact?.phone || "")}" placeholder="+86 或国内手机号"`)}${field("group", "分组", "text", `maxlength=20 value="${esc(editContact?.group || "")}" placeholder="例如 家人、客户"`)}<div class="actions">${submit(editContact ? "保存联系人" : "添加联系人")}${editContact ? button("cancel-library-edit", "取消修改", "ghost") : ""}</div></form>`,
+      )}${section("联系人", contacts.length ? `<div class="log">${contacts.map(contactRow).join("")}</div>` : empty("暂无联系人"))}</div><div>${section(
+        editTemplate ? "编辑模板" : "新增模板",
+        `<form id="template">${field("name", "模板名称", "text", `required maxlength=40 value="${esc(editTemplate?.name || "")}"`)}<label class="field">短信正文<textarea name="text" rows="5" required placeholder="输入模板内容…">${esc(editTemplate?.text || "")}</textarea></label><div class="actions">${submit(editTemplate ? "保存模板" : "添加模板")}${editTemplate ? button("cancel-library-edit", "取消修改", "ghost") : ""}</div></form>`,
+      )}${section("模板", templates.length ? `<div class="log">${templates.map(templateRow).join("")}</div>` : empty("暂无模板"))}</div></div>`
     );
   }
   function settings(keys) {
@@ -382,6 +544,10 @@
       section(
         "前端资源地址",
         `<form id="cdn">${field("url", "HTTPS CDN 基址", "url", `required value="${esc(s.asset_base_url)}" placeholder="https://cdn.example.com/4gwifi/"`)}<div class="actions">${submit("校验并保存")}${button("reset-assets", "恢复本机界面")}</div></form>`,
+      ) +
+      section(
+        "配置备份",
+        `<p class="muted">备份包含 Wi-Fi 密码、云同步令牌、限额、联系人和模板，请妥善保管文件。</p><p class="hint"><a href="/api/v1/backup">下载配置备份</a></p><label class="field">选择备份文件<input type="file" id="backup-file" accept="application/json,.json"></label>${button("restore-backup", "恢复配置")}`,
       ) +
       section("离线管理", '<a href="/basic">打开本机基础管理 →</a>') +
       section(
@@ -496,6 +662,23 @@
       ) + section("近期操作", logList(logs, "暂无操作记录"))
     );
   }
+  function probeResult(r) {
+    if (!r) return '<p class="hint">输入域名或 IP，探测 DNS、TCP 和可选 TLS 握手。</p>';
+    const line = (name, value, x) =>
+      `<div class="log-row"><div class="log-head"><strong>${name}</strong>${tag(x ? "成功" : "失败", x ? "good" : "bad")}</div><span class="log-meta">${esc(value)}</span></div>`;
+    const dns = r.dns?.ok
+      ? `${r.dns.address || "已解析"} · ${r.dns.ms || 0} ms`
+      : r.dns?.error || "失败";
+    const tcp = r.tcp?.ok
+      ? `${r.tcp.ms || 0} ms`
+      : r.tcp?.error || "失败";
+    const tls = !r.tls || r.tls.error === "not_requested"
+      ? "未探测"
+      : r.tls.ok
+        ? `${r.tls.ms || 0} ms`
+        : r.tls.error || "失败";
+    return `<div class="log">${line("DNS", dns, r.dns?.ok)}${line("TCP", tcp, r.tcp?.ok)}${r.tls && r.tls.error !== "not_requested" ? line("TLS", tls, r.tls?.ok) : ""}</div>`;
+  }
   function diagnostics(s, logs) {
     const flash = Number(s.app_partition_size) > 0 && Number(s.app_image_size) > 0
       ? `${sizeText(s.app_image_size)} / ${sizeText(s.app_partition_size)}（${Math.round((s.app_image_size / s.app_partition_size) * 100)}%）`
@@ -535,6 +718,7 @@
           kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
           kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
           kv("蜂窝信号", dbm === null ? "未知" : `CSQ ${s.signal} · ${dbm} dBm`) +
+          (s.signal_history?.length ? kv("近期信号", s.signal_history.map((v) => `CSQ ${v}`).join(" → ")) : "") +
           kv("收件通道", s.rx_description || (s.sms_rx_ready ? "就绪" : "待就绪")) +
           (["stored", "direct"].includes(s.rx_mode) ? kv("接收方式", word(s.rx_mode)) : "") +
           (s.rx_blocked_slots ? kv("模组待补读", s.rx_blocked_slots + " 个已记录槽位 · " + s.rx_slot_description) : "") +
@@ -568,6 +752,10 @@
             : "") +
           (s.cloud_retry_in ? kv("下次重试", s.cloud_retry_in + " 秒后") : ""),
       )}
+      ${section(
+        "网络探测",
+        `<form id="probe"><div class="two">${field("host", "域名或 IP", "text", `required maxlength=120 value="${esc(app.probe?.host || "")}" placeholder="example.com"`)}${field("port", "端口", "number", `required min=1 max=65535 value=${Number(app.probe?.port || 443)}`)}</div><label class="field">探测类型<select name="tls"><option value="no" ${app.probe?.tls ? "" : "selected"}>仅 TCP</option><option value="yes" ${app.probe?.tls ? "selected" : ""}>TCP + TLS</option></select></label>${submit("开始探测")}</form>${probeResult(app.probe)}`,
+      )}
       ${section("最近失败请求", logList(failures, "暂无失败记录"))}
       </div>`
     );
@@ -576,14 +764,21 @@
     const { page, id } = readRoute(location.pathname) || { page: navs[0][0] };
     const version = ++app.ticket;
     app.page = page;
+    if (page !== "scheduled")
+      app.scheduleEdit = null;
+    if (page !== "library")
+      app.libraryEdit = null;
     if (!root.querySelector(".shell")) shell(page, empty("正在读取数据…"));
     try {
       let body;
-      if (!historyOnly && ["home", "logs", "diagnostics", "settings"].includes(page))
+      if (!historyOnly && ["home", "scheduled", "logs", "diagnostics", "settings"].includes(page))
         app.status = await api("status");
       if (version !== app.ticket) return;
       if (!historyOnly && (!app.settings || page === "settings"))
         app.settings = await api("admin/settings");
+      if (version !== app.ticket) return;
+      if (!historyOnly && ["compose", "scheduled", "library"].includes(page))
+        app.library = await api("library");
       if (version !== app.ticket) return;
       if (page === "home")
         body = overview(app.status, await api("inbox?limit=4"));
@@ -596,6 +791,8 @@
           : item);
         body = listPage(page, selected);
       } else if (page === "compose") body = composing();
+      else if (page === "scheduled") body = scheduledPage(await api("schedules"));
+      else if (page === "library") body = libraryPage();
       else if (page === "settings") body = settings(await api("admin/keys"));
       else if (page === "logs") body = logsPage(await api("diagnostics/audit"));
       else body = diagnostics(app.status, await api("diagnostics/audit"));
@@ -656,6 +853,18 @@
       app.mailbox = "";
       render();
     }
+    if (e.target.matches?.("[data-template]")) {
+      const template = (app.library?.templates || []).find(
+        (t) => t.id === e.target.value,
+      );
+      const form = e.target.form;
+      const area = form?.querySelector('textarea[name="text"]');
+      if (template && area) {
+        area.value = template.text;
+        if (typeof Event !== "undefined")
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
   });
   root.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -690,14 +899,76 @@
           });
           app.draft = { to: "", text: "", key: "" };
           app.mailbox = "";
+          if (app.library?.contacts?.length)
+            void api("contacts/touch", "POST", { phone: d.to }).catch(() => {});
           navigate("/outbox/" + r.id);
           flash("已受理，可在此查看提交进度。");
+          break;
+        }
+        case "scheduled": {
+          const at = epochFromLocalInput(d.at);
+          if (!at) throw Error("请选择有效的执行时间。");
+          const editing = app.scheduleEdit;
+          const body = {
+            to: d.to,
+            text: d.text,
+            at,
+            repeat: d.repeat,
+            retry_minutes: Number(d.retry_minutes),
+          };
+          if (editing)
+            await api("schedules/" + editing.id, "PATCH", body);
+          else
+            await api("schedules", "POST", body);
+          app.scheduleEdit = null;
+          if (app.library?.contacts?.length)
+            void api("contacts/touch", "POST", { phone: d.to }).catch(() => {});
+          await render();
+          flash(editing ? "定时短信已更新。" : "定时短信已创建。");
+          break;
+        }
+        case "contact": {
+          const editing = app.libraryEdit;
+          const body = { name: d.name, phone: d.phone, group: d.group };
+          if (editing?.kind === "contacts")
+            await api("contacts/" + editing.item.id, "PATCH", body);
+          else
+            await api("contacts", "POST", body);
+          app.libraryEdit = null;
+          await render();
+          flash(editing ? "联系人已更新。" : "联系人已添加。");
+          break;
+        }
+        case "template": {
+          const editing = app.libraryEdit;
+          const body = { name: d.name, text: d.text };
+          if (editing?.kind === "templates")
+            await api("templates/" + editing.item.id, "PATCH", body);
+          else
+            await api("templates", "POST", body);
+          app.libraryEdit = null;
+          await render();
+          flash(editing ? "模板已更新。" : "模板已添加。");
           break;
         }
         case "wifi":
           await api("settings/wifi/test", "POST", d);
           flash("已开始试连，60 秒内完成。连接中断时请切换至设备所在网络。");
           break;
+        case "probe": {
+          const host = String(d.host || "").trim();
+          const port = Number(d.port);
+          const tls = d.tls === "yes";
+          const result = await api("diagnostics/probe", "POST", {
+            host,
+            port,
+            tls,
+          });
+          app.probe = { host, port, tls, ...result };
+          await render();
+          flash("网络探测完成。");
+          break;
+        }
         case "cloud":
           await api("admin/settings", "PATCH", {
             cloud_url: d.cloud_url,
@@ -798,6 +1069,54 @@
         await render();
         return;
       }
+      if (b.dataset.scheduleEdit) {
+        app.scheduleEdit =
+          app.scheduleItems.find((s) => s.id === b.dataset.scheduleEdit) || null;
+        await render();
+        return;
+      }
+      if (b.dataset.scheduleToggle) {
+        const item = app.scheduleItems.find(
+          (s) => s.id === b.dataset.scheduleToggle,
+        );
+        if (!item) return;
+        await api("schedules/" + item.id, "PATCH", { enabled: item.enabled === false });
+        await render();
+        return;
+      }
+      if (b.dataset.libraryEdit) {
+        const [kind, id] = b.dataset.libraryEdit.split(":");
+        const item = (app.library?.[kind] || []).find((v) => v.id === id);
+        if (!item) return;
+        app.libraryEdit = { kind, item };
+        await render();
+        return;
+      }
+      if (b.dataset.libraryDelete) {
+        const [kind, id] = b.dataset.libraryDelete.split(":");
+        const label = kind === "contacts" ? "联系人" : "模板";
+        if (!(await confirmAction(`删除${label}`, "删除后无法恢复。", "删除")))
+          return;
+        await api(`${kind}/${id}`, "DELETE");
+        if (app.libraryEdit?.item?.id === id) app.libraryEdit = null;
+        await render();
+        flash(`${label}已删除。`);
+        return;
+      }
+      if (b.dataset.schedule) {
+        if (
+          !(await confirmAction(
+            "删除定时短信",
+            "尚未执行的任务会被取消；已有的执行记录不会删除。",
+            "删除",
+          ))
+        )
+          return;
+        await api("schedules/" + b.dataset.schedule, "DELETE");
+        await render();
+        flash("定时短信已删除。");
+        return;
+      }
       if (!a) return;
       b.disabled = true;
       if (a === "compose") navigate("/compose");
@@ -813,6 +1132,36 @@
           const selected = readRoute(location.pathname)?.id ? app.detail : null;
           shell(app.page, listPage(app.page, selected));
         }
+      } else if (a === "cancel-schedule-edit") {
+        app.scheduleEdit = null;
+        await render();
+      } else if (a === "cancel-library-edit") {
+        app.libraryEdit = null;
+        await render();
+      } else if (a === "restore-backup") {
+        const file = document.querySelector("#backup-file")?.files?.[0];
+        if (!file) {
+          flash("请选择备份文件。");
+          return;
+        }
+        let data;
+        try {
+          data = JSON.parse(await file.text());
+        } catch {
+          flash("备份文件不是有效的 JSON。");
+          return;
+        }
+        if (
+          !(await confirmAction(
+            "恢复配置",
+            "将覆盖云同步、显示、限额、联系人和模板等配置；Wi-Fi 需重启后生效。",
+            "恢复",
+          ))
+        )
+          return;
+        await api("backup", "POST", data);
+        await render();
+        flash("配置已恢复；Wi-Fi 和云连接类改动请重启设备后生效。");
       } else if (a === "logout") {
         await api("session", "DELETE");
         app.csrf = "";

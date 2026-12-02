@@ -11,6 +11,7 @@
 #include "mailbox.h"
 #include "modem_probe.h"
 #include "records.h"
+#include "scheduler.h"
 #include "wifi_manager.h"
 #include <stdio.h>
 #include <string.h>
@@ -138,4 +139,5 @@ void app_main(void)
             ESP_LOGW("gateway", "Cannot start HTTPS: %s", esp_err_to_name(https));
     }
     cloud_start();
+    scheduler_start();
 }

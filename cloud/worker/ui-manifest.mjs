@@ -2,11 +2,11 @@ export default {
   "version": "0.1.0",
   "api": "v1",
   "js": {
-    "path": "releases/0.1.0/app.8ead3194bcbb17ee.js",
-    "integrity": "sha384-jq0xlLy7F+5jHs/mVA7N7qIsWw11MQN/uVCD4oAjAO0oe/+ZsqAlGhPpCSS5w9Je"
+    "path": "releases/0.1.0/app.6f0462d9be5ffd08.js",
+    "integrity": "sha384-bwRi2b5f/QgQDS8zLtb8nBQJynbdb5YTlDmm189ix6IIJl5hGmH476FxCwqhCm/M"
   },
   "css": {
-    "path": "releases/0.1.0/app.c2475af38cc5df78.css",
-    "integrity": "sha384-wkda84zF33iXoYNm/ZespdDNJH8vDH9SDMM3ibHvqbO4edsfKTC775PiJiuw5+SQ"
+    "path": "releases/0.1.0/app.add58720421b9cfc.css",
+    "integrity": "sha384-rdWHIEIbnPwRMjRGmOY05Pc3mp69LO+NqBBFY/JoRG4dvrFhsNfARrdSW4qSoqLk"
   }
 };

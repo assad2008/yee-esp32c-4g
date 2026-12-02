@@ -20,6 +20,49 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
       api_url: "https://api.test",
     },
     patches = [],
+    contacts = [
+      {
+        id: "con_" + "5".repeat(32),
+        name: "张三",
+        phone: "+8613800000000",
+        group: "家人",
+        used_at: 1760000000,
+      },
+    ],
+    templates = [
+      {
+        id: "tpl_" + "6".repeat(32),
+        name: "安全提醒",
+        text: "请注意账号安全。",
+      },
+    ],
+    schedules = [
+      {
+        id: "sch_" + "1".repeat(32),
+        to: "+8613800000000",
+        text: "定时短信示例",
+        at: 1760003600,
+        created: 1760000000,
+        parts_total: 1,
+        status: "pending",
+        repeat: "daily",
+        retry_minutes: 10,
+        enabled: true,
+        run_count: 0,
+      },
+    ],
+    runs = [
+      {
+        id: "run_" + "2".repeat(32),
+        schedule_id: "sch_" + "3".repeat(32),
+        to: "+8613900000000",
+        text: "已执行的定时短信",
+        scheduled_at: 1759990000,
+        created: 1759990001,
+        parts_total: 1,
+        status: "accepted",
+      },
+    ],
     root = {
       dataset: { mode },
       innerHTML: "",
@@ -66,6 +109,7 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         storage_total_bytes: 655360, storage_free_bytes: 4096, cloud_status: "retrying",
         cloud_last_error: "token_rejected", cloud_last_http: 401, cloud_error_description: "上报令牌无效",
         signal: 23,
+        signal_history: [20, 23],
         unread: 1,
         cell_operator: "46011", cell_act: 7, cell_reg: 1, cell_attached: 1,
         now: 1760000000, uptime: 3720, time_trusted: true, cpu_percent: 8,
@@ -79,6 +123,86 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         Object.assign(settings, patches.at(-1));
       }
       v = settings;
+    }
+    else if (p === "/api/v1/schedules") {
+      if (options?.method === "POST") {
+        const body = JSON.parse(options.body);
+        const created = {
+          repeat: "none",
+          retry_minutes: 10,
+          enabled: true,
+          run_count: 0,
+          ...body,
+          id: "sch_" + "4".repeat(32),
+          created: 1760000000,
+          parts_total: 1,
+          status: "pending",
+        };
+        schedules.push(created);
+        v = created;
+      } else v = { items: schedules, records: runs };
+    }
+    else if (p.startsWith("/api/v1/schedules/")) {
+      const i = schedules.findIndex((s) => s.id === p.slice("/api/v1/schedules/".length));
+      if (i < 0) throw Error("not found");
+      if (options?.method === "DELETE") {
+        schedules.splice(i, 1);
+        v = {};
+      } else {
+        Object.assign(schedules[i], JSON.parse(options.body));
+        v = schedules[i];
+      }
+    }
+    else if (p === "/api/v1/library") v = { contacts, templates };
+    else if (p === "/api/v1/backup") {
+      if (options?.method === "POST") v = {};
+      else v = { version: 1, settings, library: { contacts, templates } };
+    }
+    else if (p === "/api/v1/contacts" && options?.method === "POST") {
+      const body = JSON.parse(options.body);
+      const item = { ...body, id: "con_" + "7".repeat(32), used_at: 0 };
+      contacts.push(item);
+      v = item;
+    }
+    else if (p === "/api/v1/contacts/touch") {
+      v = {};
+    }
+    else if (p.startsWith("/api/v1/contacts/")) {
+      const id = p.slice("/api/v1/contacts/".length);
+      const i = contacts.findIndex((c) => c.id === id);
+      if (i < 0) throw Error("not found");
+      if (options?.method === "DELETE") {
+        contacts.splice(i, 1);
+        v = {};
+      } else {
+        Object.assign(contacts[i], JSON.parse(options.body));
+        v = contacts[i];
+      }
+    }
+    else if (p === "/api/v1/templates" && options?.method === "POST") {
+      const body = JSON.parse(options.body);
+      const item = { ...body, id: "tpl_" + "8".repeat(32) };
+      templates.push(item);
+      v = item;
+    }
+    else if (p.startsWith("/api/v1/templates/")) {
+      const id = p.slice("/api/v1/templates/".length);
+      const i = templates.findIndex((t) => t.id === id);
+      if (i < 0) throw Error("not found");
+      if (options?.method === "DELETE") {
+        templates.splice(i, 1);
+        v = {};
+      } else {
+        Object.assign(templates[i], JSON.parse(options.body));
+        v = templates[i];
+      }
+    }
+    else if (p === "/api/v1/diagnostics/probe") {
+      v = {
+        dns: { ok: true, address: "203.0.113.10", ms: 12 },
+        tcp: { ok: true, ms: 15 },
+        tls: { ok: true, ms: 45 },
+      };
     }
     else if (p.includes("admin/keys") || p.includes("diagnostics/audit"))
       v = [];
@@ -189,6 +313,47 @@ test("cloudflare sync and tunnel settings are editable in administrator settings
   assert.match(ui.root.innerHTML, /value="https:\/\/admin-new.test"/);
   assert.match(ui.root.innerHTML, /value="https:\/\/api-new.test"/);
 });
+test("scheduled SMS page creates tasks and shows execution records", async () => {
+  const ui = mount({ path: "/scheduled" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /<h1>定时短信<\/h1>/);
+  assert.match(ui.root.innerHTML, /定时短信示例/);
+  assert.match(ui.root.innerHTML, /已执行的定时短信/);
+  await ui.saveForm("scheduled", {
+    to: "+8613700000000",
+    text: "预约内容",
+    at: "2026-12-03T09:30",
+    repeat: "daily",
+    retry_minutes: 10,
+  });
+  assert.match(ui.root.innerHTML, /预约内容/);
+});
+test("library page manages contacts and templates", async () => {
+  const ui = mount({ path: "/library" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /<h1>联系人与模板<\/h1>/);
+  assert.match(ui.root.innerHTML, /张三/);
+  assert.match(ui.root.innerHTML, /安全提醒/);
+  await ui.saveForm("contact", {
+    name: "李四",
+    phone: "+8613700000000",
+    group: "客户",
+  });
+  assert.match(ui.root.innerHTML, /李四/);
+  await ui.saveForm("template", {
+    name: "回访",
+    text: "感谢联系，我们会尽快回复。",
+  });
+  assert.match(ui.root.innerHTML, /回访/);
+});
+test("network diagnostics probe renders DNS and TLS results", async () => {
+  const ui = mount({ path: "/diagnostics" });
+  await new Promise((r) => setImmediate(r));
+  await ui.saveForm("probe", { host: "example.com", port: "443", tls: "yes" });
+  assert.match(ui.root.innerHTML, /203\.0\.113\.10/);
+  assert.match(ui.root.innerHTML, /网络探测/);
+  assert.match(ui.root.innerHTML, /TLS/);
+});
 test("board views use real route shapes and render message bodies as text", async () => {
   const ui = mount();
   await new Promise((r) => setImmediate(r));
@@ -208,6 +373,8 @@ test("board views use real route shapes and render message bodies as text", asyn
     ["inbox/" + "1".repeat(32), "回复短信"],
     ["outbox", "全部状态"],
     ["compose", "确认发送"],
+    ["scheduled", "新增定时短信"],
+    ["library", "添加联系人"],
     ["settings", "校验并保存"],
     ["logs", "操作日志"],
     ["diagnostics", "设备信息"],
