@@ -337,7 +337,7 @@
       <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
       ${kv("SIM 卡", s.sim_ready ? "已识别" : "待识别")}${kv("运营商", operatorText(s.cell_operator))}${kv("网络制式", mode)}${kv("注册状态", state)}${kv("数据附着", attached)}${kv("信号强度", signal)}${kv("通信模组", s.modem_responding ? (s.model || "在线") : "无应答")}${kv("收件", s.rx_description || (s.sms_rx_ready ? "就绪" : "待检测"))}${kv("存储剩余 / 总量", capacity(s.storage_free_bytes, s.storage_total_bytes))}${kv("云同步", cloud)}
       </section>
-      <section class="panel runtime-panel">${heading("运行状态")}${kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时")}${kv("时间同步", s.time_trusted ? "已完成" : "未完成")}${kv("运行时长", uptimeText(s.uptime))}${kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—")}${kv("固件 / UI", `${s.firmware || "—"} / ${s.ui_version || "—"}`)}${kv("应用占用", appUse)}${kv("运行分区", s.app_partition || "—")}${kv("Flash 总容量", sizeText(s.flash_size))}${kv("可用堆 / 最低堆", `${sizeText(s.free_heap)} / ${sizeText(s.min_heap)}`)}${kv("最大连续可用块", sizeText(s.largest_free_block))}${kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执")}${kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—")}
+      <section class="panel runtime-panel">${heading("运行状态")}${kv("系统时间", s.time_trusted && s.now ? date(s.now) : "等待校时")}${kv("时间同步", s.time_trusted ? "已完成" : "未完成")}${kv("运行时长", uptimeText(s.uptime))}${kv("CPU 占用", Number.isFinite(s.cpu_percent) && s.cpu_percent >= 0 ? s.cpu_percent + " %" : "—")}${kv("CPU 温度", Number.isFinite(s.cpu_temp_c) ? s.cpu_temp_c + " °C" : "—")}${kv("固件 / UI", `${s.firmware || "—"} / ${s.ui_version || "—"}`)}${kv("应用占用", appUse)}${kv("运行分区", s.app_partition || "—")}${kv("Flash 总容量", sizeText(s.flash_size))}${kv("可用堆 / 最低堆", `${sizeText(s.free_heap)} / ${sizeText(s.min_heap)}`)}${kv("最大连续可用块", sizeText(s.largest_free_block))}${kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执")}${kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—")}
       </section></div>`
     );
   }
@@ -1319,6 +1319,7 @@
           x?.signal, x?.rx_reason, x?.rx_blocked_slots, x?.cloud_status, x?.cloud_error_at,
           x?.storage_free_bytes, x?.rx_direct_lost,
           x?.cell_operator, x?.cell_act, x?.cell_reg, x?.cell_attached, x?.time_trusted,
+          x?.cpu_temp_c,
           app.page === "home" ? x?.now : null,
         ].join("|");
       if (relevant(app.status) !== relevant(s)) await render();

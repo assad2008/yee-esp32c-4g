@@ -31,6 +31,7 @@ paths:
                   uptime: {type: integer, description: 本次启动后的秒数}
                   time_trusted: {type: boolean, description: 系统时间是否已达到可用于业务的有效值}
                   cpu_percent: {type: integer, minimum: -1, maximum: 100, description: 最近统计窗口的 CPU 占用百分比，-1 表示不可用}
+                  cpu_temp_c: {type: integer, description: CPU 内部温度（摄氏度，四舍五入），传感器不可用时省略}
                   flash_size: {type: integer, description: 物理 Flash 字节数}
                   app_partition: {type: string, description: 当前运行分区，例如 ota_0}
                   app_partition_size: {type: integer, description: 当前应用分区字节数}

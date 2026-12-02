@@ -2,10 +2,12 @@
 #include "basic.h"
 #include "cloud_client.h"
 #include "config_store.h"
+#include "driver/temperature_sensor.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_https_server.h"
 #include "esp_image_format.h"
+#include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_crt_bundle.h"
@@ -40,8 +42,10 @@ static char ap_nonce[33], request_id[21];
 static const char *base = "/api/v1";
 static httpd_handle_t http_server;
 static SemaphoreHandle_t web_lock;
+static temperature_sensor_handle_t cpu_temp_sensor;
 static int running_image_length(void);
 static int cpu_load_percent(void);
+static bool cpu_temperature_c(float *out);
 bool web_is_http(httpd_req_t *r) { return r->handle == http_server; }
 void gw_web_auth_init(void)
 {
@@ -788,6 +792,9 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         setnum(*out, "now", utc_now());
         setnum(*out, "uptime", monotime());
         setnum(*out, "cpu_percent", cpu_load_percent());
+        float cpu_temp;
+        if (cpu_temperature_c(&cpu_temp))
+            setnum(*out, "cpu_temp_c", roundf(cpu_temp));
         const esp_partition_t *running = esp_ota_get_running_partition();
         if (running) {
             setstr(*out, "app_partition", running->label);
@@ -1071,6 +1078,11 @@ static int cpu_load_percent(void)
     return -1;
 #endif
 }
+static bool cpu_temperature_c(float *out)
+{
+    return cpu_temp_sensor &&
+           temperature_sensor_get_celsius(cpu_temp_sensor, out) == ESP_OK;
+}
 static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
 {
     strcpy(request_id, "req_");
@@ -1242,6 +1254,16 @@ esp_err_t gw_web_start_http(void)
     web_lock = xSemaphoreCreateMutex();
     if (!web_lock)
         return ESP_ERR_NO_MEM;
+
+    temperature_sensor_config_t temp_config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+    if (temperature_sensor_install(&temp_config, &cpu_temp_sensor) != ESP_OK) {
+        cpu_temp_sensor = NULL;
+        ESP_LOGW("gateway", "CPU temperature sensor unavailable");
+    } else if (temperature_sensor_enable(cpu_temp_sensor) != ESP_OK) {
+        temperature_sensor_uninstall(cpu_temp_sensor);
+        cpu_temp_sensor = NULL;
+        ESP_LOGW("gateway", "CPU temperature sensor unavailable");
+    }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.ctrl_port = 32769;
