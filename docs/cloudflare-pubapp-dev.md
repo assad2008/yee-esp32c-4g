@@ -167,13 +167,13 @@ python tools/provision.py --port COM8 cloud
 Remove-Item Env:GW_DEVICE_TOKEN
 ```
 
-工具输出 `OK` 表示配置已写入。`GW_INGEST_URL` 只填写协议和主机名；多写末尾的 `/` 或 `/device/v1/inbox` 会被固件拒绝。设备系统设置中的前端资源基址填 `https://sms-assets.pubapp.dev/`，点击“校验并保存”。可从设备局域网 HTTPS 地址的 `/basic?box=settings` 进入。
+工具输出 `OK` 表示配置已写入。`GW_INGEST_URL` 只填写协议和主机名；多写末尾的 `/` 或 `/device/v1/inbox` 会被固件拒绝。设备系统设置中的前端资源基址填 `https://sms-assets.pubapp.dev/`，点击“校验并保存”。`Cloudflare 同步` 中也可直接填写上报基址、设备 ID、令牌和历史页地址，令牌留空表示保持原值。可从设备局域网 HTTPS 地址的 `/basic?box=settings` 或完整管理界面的「系统设置」进入。
 
 给设备 SIM 发送带唯一编号的一条测试短信。先看本机收件箱，再看 `sms-history.pubapp.dev`，核对正文和归档状态。板卡关机后，刷新历史页应仍能查看该条消息。
 
 ## 7. 可选：外网实时管理与业务发件
 
-准备一台与开发板在同一局域网的常开主机，以下示例为 Windows。为板卡保留 DHCP 地址，记录设备证书上的实际 `4gwifi-xxxx.local`。先在这台主机上确认能够打开板卡 HTTPS 管理页。
+准备一台与开发板在同一局域网的常开主机，以下示例为 Windows。为板卡保留 DHCP 地址，记录设备证书上的实际主机名（如 `4gwifi-xxxx.local`，用于 Tunnel 的 `originServerName`）。mDNS 已关闭，先用板卡 IP 确认能够打开 HTTPS 管理页。
 
 **先配置 Access。** 为 `sms-admin.pubapp.dev` 创建独立 Self-hosted 应用，使用第 3 节的管理员邮箱 Allow 策略。为 `sms-api.pubapp.dev` 创建另一应用，在 Service Credentials 中生成业务系统专用 Service Token，然后添加 **Service Auth** 策略，仅 Include 该 Service Token。两个应用均覆盖整个对应主机。[Service Token 使用说明](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
 

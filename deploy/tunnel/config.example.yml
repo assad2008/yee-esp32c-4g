@@ -2,6 +2,7 @@
 tunnel: REPLACE_WITH_TUNNEL_ID
 credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_ID.json
 originRequest:
+  # 设备证书中的主机名；mDNS 已关闭，service 使用局域网固定 IP。
   originServerName: 4gwifi-xxxx.local
   caPool: /etc/cloudflared/sms-origin-ca.pem
 ingress:

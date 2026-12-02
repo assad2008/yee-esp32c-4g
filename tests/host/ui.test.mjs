@@ -9,7 +9,16 @@ const source = await readFile(
 function mount({ mode = "", authenticated = true, claimed = true, path = "/" } = {}) {
   const callbacks = {},
     reads = [],
-    settings = { minute: 5, day: 50, history_url: "https://history.test/" },
+    settings = {
+      minute: 5,
+      day: 50,
+      history_url: "https://history.test/",
+      cloud_url: "https://ingest.test",
+      device_id: "gateway-01",
+      token_set: true,
+      admin_url: "https://admin.test",
+      api_url: "https://api.test",
+    },
     patches = [],
     root = {
       dataset: { mode },
@@ -111,11 +120,14 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     location,
     entries,
     patches,
-    async saveCellular(value) {
+    async saveForm(id, values) {
       await callbacks.submit({
         preventDefault() {},
-        target: { id: "cloud-sync", dataset: {}, values: { allow_cellular_sync: value }, querySelector: () => null },
+        target: { id, dataset: {}, values, querySelector: () => null },
       });
+    },
+    async saveCellular(value) {
+      await this.saveForm("cloud-sync", { allow_cellular_sync: value });
     },
     async go(route) {
       setPath("/" + route);
@@ -146,6 +158,37 @@ test("cellular sync defaults to off and saves a boolean in administrator setting
   assert.match(ui.root.innerHTML, /<option value="no" selected>关闭/);
   assert.deepEqual(ui.patches, [{ allow_cellular_sync: true }, { allow_cellular_sync: false }]);
 });
+test("cloudflare sync and tunnel settings are editable in administrator settings", async () => {
+  const ui = mount({ path: "/settings" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /Cloudflare 同步/);
+  assert.match(ui.root.innerHTML, /value="https:\/\/ingest.test"/);
+  assert.match(ui.root.innerHTML, /已设置，留空保持不变/);
+  assert.doesNotMatch(ui.root.innerHTML, /name="token"[^>]*value=/);
+  await ui.saveForm("cloud", {
+    cloud_url: "https://new-ingest.test",
+    device_id: "gateway-02",
+    token: "",
+    history_url: "https://history.test/",
+  });
+  assert.deepEqual(ui.patches.at(-1), {
+    cloud_url: "https://new-ingest.test",
+    device_id: "gateway-02",
+    token: "",
+    history_url: "https://history.test/",
+  });
+  await ui.saveForm("tunnel", {
+    admin_url: "https://admin-new.test",
+    api_url: "https://api-new.test",
+  });
+  assert.deepEqual(ui.patches.at(-1), {
+    admin_url: "https://admin-new.test",
+    api_url: "https://api-new.test",
+  });
+  assert.match(ui.root.innerHTML, /value="https:\/\/new-ingest.test"/);
+  assert.match(ui.root.innerHTML, /value="https:\/\/admin-new.test"/);
+  assert.match(ui.root.innerHTML, /value="https:\/\/api-new.test"/);
+});
 test("board views use real route shapes and render message bodies as text", async () => {
   const ui = mount();
   await new Promise((r) => setImmediate(r));
@@ -166,7 +209,8 @@ test("board views use real route shapes and render message bodies as text", asyn
     ["outbox", "全部状态"],
     ["compose", "确认发送"],
     ["settings", "校验并保存"],
-    ["diagnostics", "近期操作"],
+    ["logs", "操作日志"],
+    ["diagnostics", "设备信息"],
   ]) {
     await ui.go(route);
     assert.ok(ui.root.innerHTML.includes(label), route);
@@ -207,6 +251,19 @@ test("diagnostics shows a retained slot, physical capacity and the cloud failure
   await ui.go("diagnostics");
   for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "中国电信（46011）", "CPU 占用", "应用占用"])
     assert.ok(ui.root.innerHTML.includes(label), label);
+});
+test("operation logs are a separate page below system settings", async () => {
+  const ui = mount();
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /系统设置[\s\S]*操作日志[\s\S]*设备信息/);
+  await ui.go("logs");
+  assert.match(ui.root.innerHTML, /<h1>操作日志<\/h1>/);
+  assert.match(ui.root.innerHTML, /近期操作/);
+  assert.ok(ui.reads.includes("/api/v1/diagnostics/audit"));
+  await ui.go("diagnostics");
+  assert.match(ui.root.innerHTML, /<h1>设备信息<\/h1>/);
+  assert.doesNotMatch(ui.root.innerHTML, /暂无操作记录/);
+  assert.match(ui.root.innerHTML, /最近失败请求/);
 });
 test("cloud history works without a board, and presents no send controls", async () => {
   const ui = mount({ mode: "history" });

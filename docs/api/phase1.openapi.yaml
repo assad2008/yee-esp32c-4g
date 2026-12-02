@@ -546,7 +546,7 @@ paths:
           type: string
   /api/v1/admin/settings:
     get:
-      summary: 读取限额、UTC 偏移、前端配置和蜂窝同步开关
+      summary: 读取限额、UTC 偏移、前端配置、Cloudflare 同步与穿透地址
       security:
       - adminSession: []
       responses:
@@ -558,15 +558,27 @@ paths:
                 type: object
                 properties:
                   allow_cellular_sync: {type: boolean, default: false}
+                  cloud_url:
+                    type: string
+                    description: Worker 上报基址，仅包含 HTTPS 协议和主机
+                  device_id: {type: string}
+                  history_url: {type: string}
+                  admin_url: {type: string}
+                  api_url: {type: string}
+                  token_set:
+                    type: boolean
+                    description: 是否已保存设备上报令牌，令牌本身不会返回
         '403':
           description: 凭据或权限不符
     patch:
-      summary: 保存限额、显示时区、蜂窝同步开关，或完成资源切换
+      summary: 保存限额、显示时区、蜂窝同步、Cloudflare 同步或穿透地址，或完成资源切换
       security:
       - adminSession: []
       responses:
         '200':
           description: 操作成功
+        '422':
+          description: 云同步地址、设备 ID 或令牌校验失败
         '403':
           description: 凭据或权限不符
       requestBody:
@@ -593,6 +605,22 @@ paths:
                 allow_cellular_sync:
                   type: boolean
                   description: 允许在 Wi-Fi 未取得 IP 时通过 SIM 卡流量同步。独立提交此字段。
+                cloud_url:
+                  type: string
+                  description: Worker 上报基址，仅包含 HTTPS 协议和主机，末尾不加斜杠
+                device_id:
+                  type: string
+                token:
+                  type: string
+                  description: 设备上报令牌。留空时保留已保存的令牌。
+                history_url:
+                  type: string
+                admin_url:
+                  type: string
+                  description: 实时管理公网地址，仅用于保存和设备端入口展示
+                api_url:
+                  type: string
+                  description: 业务 API 公网地址，仅用于保存和设备端入口展示
       parameters:
       - name: X-CSRF-Token
         in: header

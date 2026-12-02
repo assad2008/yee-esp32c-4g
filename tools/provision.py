@@ -109,7 +109,10 @@ def main():
                 f.write(certificate)
             if exchange(port, "tls " + json.dumps(identity), "GW TLS ") != "OK":
                 raise RuntimeError("设备未保存证书，需重新初始化")
-            print(f"设备证书已安装，信任 {args.ca} 后访问 https://{host}/")
+            if args.ip:
+                print(f"设备证书已安装，信任 {args.ca} 后访问 https://{args.ip[0]}/")
+            else:
+                print(f"设备证书已安装，信任 {args.ca}；未指定 --ip，局域网 HTTPS 需换用新的 --ca 文件名并传入设备 IP 重新生成证书。")
         elif args.action == "wifi":
             from getpass import getpass
             candidate = {"ssid": input("2.4 GHz Wi-Fi 名称："), "password": getpass("Wi-Fi 密码（开放网络留空）：")}

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 const page =
   '<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>短信网关 · 本地预览</title><link rel=stylesheet href="/app.css"><div id=app></div><script src="/app.js" defer></script></html>';
-const pagePath = /^\/(?:home|inbox|compose|outbox|settings|diagnostics|inbox\/[0-9a-f]{32}|outbox\/out_[0-9a-f]{32})?$/;
+const pagePath = /^\/(?:home|inbox|compose|outbox|settings|logs|diagnostics|inbox\/[0-9a-f]{32}|outbox\/out_[0-9a-f]{32})?$/;
 export function previewServer() {
   const inbox = [
     ["+8613800001001", "设备调试的回信已收到，中文和换行显示正常。"],
@@ -26,7 +26,18 @@ export function previewServer() {
   }));
   const jobs = [],
     keys = [],
-    settings = { minute: 5, day: 50, asset_base_url: "", history_url: "" };
+    settings = {
+      minute: 5,
+      day: 50,
+      allow_cellular_sync: false,
+      asset_base_url: "",
+      cloud_url: "https://sms-ingest.example.com",
+      device_id: "gateway-01",
+      token_set: true,
+      history_url: "https://sms-history.example.com/",
+      admin_url: "https://sms-admin.example.com",
+      api_url: "https://sms-api.example.com",
+    };
   let logged = true,
     password = "123654!",
     ssid = "研发实验室";
@@ -141,7 +152,13 @@ export function previewServer() {
       if (path === "diagnostics/audit") return json([]);
       if (path === "diagnostics/refresh") return json({}, 202);
       if (path === "admin/settings") {
-        if (m === "PATCH") Object.assign(settings, body);
+        if (m === "PATCH") {
+          if ("token" in body) {
+            if (body.token) settings.token_set = true;
+            delete body.token;
+          }
+          Object.assign(settings, body);
+        }
         return json(settings);
       }
       if (path === "settings/wifi/test") {

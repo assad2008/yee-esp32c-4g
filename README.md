@@ -1,6 +1,6 @@
 # YeeESP32C4G 短信网关
 
-基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地。配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。管理员可在「系统设置 → 云同步」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
+基于 ESP32-C3 和 ML307A 的短信网关。ESP32-C3 通过 Wi-Fi 提供网页管理和 REST API，ML307A 通过 UART1 以 PDU 模式收发短信。设备将来信和发件队列保存在本地。配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。上报地址、设备 ID、令牌、历史页地址及穿透入口可在「系统设置」中维护，也可继续使用 USB 配网工具写入。管理员可在「系统设置 → 云同步策略」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。当前板卡配置为 v5.1_261004，Flash 容量为 4 MiB。
 
 ## 开始使用
 
@@ -25,7 +25,7 @@
 
 ### 配网与登录
 
-准备一条支持数据传输的 USB 线和 2.4 GHz Wi-Fi。在项目根目录安装 USB 工具依赖后，可以选择直接通过 USB 配网，或让手机连接设备热点进行配网。烧录后可先配网和登录，短信联调时再插入已开通短信的 SIM 卡。
+准备一条支持数据传输的 USB 线和 2.4 GHz Wi-Fi。在项目根目录安装 USB 工具依赖后，可以选择直接通过 USB 配网，或让手机连接设备热点进行配网。烧录后可先配网和登录，短信联调时再插入已开通短信的 SIM 卡。当前固件已关闭 WPA3 和 IPv6，请使用 WPA2 或开放网络，并通过 IPv4 地址访问。
 
 ```powershell
 python -m pip install -r tools/requirements.txt
@@ -48,7 +48,7 @@ python tools/provision.py --port COM8 wifi
 
 ## 构建固件和前端
 
-固件使用 ESP-IDF 5.5.4，目标为 `esp32c3`。首次构建时，ESP-IDF Component Manager 会获取 LittleFS 与 mDNS 依赖。固件构建会直接嵌入 `webui/src` 中的 JS 和 CSS。
+固件使用 ESP-IDF 5.5.4，目标为 `esp32c3`。首次构建时，ESP-IDF Component Manager 会获取 LittleFS 依赖。固件构建会直接嵌入 `webui/src` 中的 JS 和 CSS。
 
 ```powershell
 cd firmware
@@ -79,7 +79,7 @@ Invoke-RestMethod -Uri "$env:SMS_BASE_URL/api/v1/outbox/$($job.id)" -Headers @{ 
 
 | 位置 | 实现 |
 | --- | --- |
-| [`firmware/main`](firmware/main)、[`network`](firmware/components/network) | 启动恢复、USB 配网、限时热点、后台 Wi-Fi 扫描、STA 试连与回退、mDNS、SNTP |
+| [`firmware/main`](firmware/main)、[`network`](firmware/components/network) | 启动恢复、USB 配网、限时热点、后台 Wi-Fi 扫描、STA 试连与回退、SNTP |
 | [`modem`](firmware/components/modem)、[`sms`](firmware/components/sms) | UART 单任务、主动上报分流、SM/ME 补扫与读槽核对、GSM-7/UCS-2、长短信分片 |
 | [`mailbox`](firmware/components/mailbox)、[`storage`](firmware/components/storage) | 幂等发件、SIM 指纹绑定、预提交落盘、状态恢复、来信组装、容量管理与审计 |
 | [`web`](firmware/components/web)、[`webui`](webui) | 板载配网页和管理界面、管理员认证、机器 Key、静态资源构建 |

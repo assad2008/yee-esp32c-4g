@@ -159,7 +159,7 @@ static esp_err_t desktop_asset(httpd_req_t *r, const char *mime, const char *con
 static bool desktop_path(const char *path)
 {
     static const char *const pages[] = {"/home", "/inbox", "/compose", "/outbox",
-                                        "/settings", "/diagnostics"};
+                                        "/settings", "/logs", "/diagnostics"};
     for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
         if (!strcmp(path, pages[i]))
             return true;
@@ -350,6 +350,42 @@ static void query(httpd_req_t *r, const char *key, char *dest, size_t cap)
     dest[0] = 0;
     if (httpd_req_get_url_query_str(r, q, sizeof(q)) == ESP_OK)
         httpd_query_key_value(q, key, dest, cap);
+}
+static bool cloud_settings_input(const cJSON *in)
+{
+    if (!in)
+        return false;
+    const char *fields[] = {"cloud_url", "device_id", "token", "history_url", "admin_url", "api_url"};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++)
+        if (cJSON_HasObjectItem(in, fields[i]))
+            return true;
+    return false;
+}
+static int save_cloud_settings(cJSON *in)
+{
+    static const struct {
+        const char *key, *field;
+    } fields[] = {{"url", "cloud_url"}, {"device_id", "device_id"}, {"history_url", "history_url"},
+                  {"admin_url", "admin_url"}, {"api_url", "api_url"}};
+    cJSON *cfg = cJSON_CreateObject(), *previous = cloud_config_load();
+    if (!cfg) {
+        cJSON_Delete(previous);
+        return 507;
+    }
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++)
+        setstr(cfg, fields[i].key, strval(in, fields[i].field));
+    const char *token = strval(in, "token");
+    if (!*token)
+        token = strval(previous, "token");
+    setstr(cfg, "token", token);
+    cJSON_Delete(previous);
+    esp_err_t err = cloud_config_save(cfg);
+    cJSON_Delete(cfg);
+    if (err == ESP_OK) {
+        cloud_notify_config();
+        return 200;
+    }
+    return err == ESP_ERR_INVALID_ARG ? 422 : 507;
 }
 static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, cJSON **out, bool form)
 {
@@ -576,11 +612,14 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         setnum(*out, "utc_offset", offset);
         setstr(*out, "asset_base_url", asset);
         setflag(*out, "allow_cellular_sync", cloud_cellular_allowed());
-        char *raw = gw_config_read_alloc("cloud_v1", 1024);
-        cJSON *cfg = raw ? cJSON_Parse(raw) : NULL;
-        setstr(*out, "history_url", strval(cfg, "history_url"));
-        cJSON_Delete(cfg);
-        free(raw);
+        cJSON *cloud = cloud_config_load();
+        setstr(*out, "cloud_url", strval(cloud, "url"));
+        setstr(*out, "device_id", strval(cloud, "device_id"));
+        setstr(*out, "history_url", strval(cloud, "history_url"));
+        setstr(*out, "admin_url", strval(cloud, "admin_url"));
+        setstr(*out, "api_url", strval(cloud, "api_url"));
+        setflag(*out, "token_set", *strval(cloud, "token") != 0);
+        cJSON_Delete(cloud);
         return 200;
     }
     if (post && !strcmp(p, "/admin/assets/test")) {
@@ -600,6 +639,8 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
         return 200;
     }
     if (patch && !strcmp(p, "/admin/settings")) {
+        if (cloud_settings_input(in))
+            return save_cloud_settings(in);
         const cJSON *cellular = cJSON_GetObjectItemCaseSensitive(in, "allow_cellular_sync");
         if (cellular) {
             const char *value = strval(in, "allow_cellular_sync");

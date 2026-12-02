@@ -16,18 +16,17 @@
 #include <string.h>
 static bool configure_cloud(cJSON *o)
 {
-    const char *url = strval(o, "url"), *id = strval(o, "device_id"), *token = strval(o, "token"),
-               *history = strval(o, "history_url");
-    if (strncmp(url, "https://", 8) || strlen(url) > 160 || url[strlen(url) - 1] == '/' ||
-        strchr(url + 8, '/') || strpbrk(url, "@?# \r\n") || !*id || strlen(id) > 64 ||
-        strlen(token) < 16 || strlen(token) > 220 || strpbrk(token, "\r\n") ||
-        (*history &&
-         (strncmp(history, "https://", 8) || strlen(history) > 160 || strpbrk(history, "@?# \r\n"))))
+    if (!cJSON_IsObject(o))
         return false;
-    char *json = cJSON_PrintUnformatted(o);
-    bool ok = json && gw_config_write("cloud_v1", json) == ESP_OK;
-    free(json);
-    return ok;
+    cJSON *previous = cloud_config_load();
+    const char *keep[] = {"admin_url", "api_url"};
+    for (size_t i = 0; i < sizeof(keep) / sizeof(*keep); i++) {
+        const char *value = strval(previous, keep[i]);
+        if (!cJSON_HasObjectItem(o, keep[i]) && *value)
+            setstr(o, keep[i], value);
+    }
+    cJSON_Delete(previous);
+    return cloud_config_save(o) == ESP_OK;
 }
 static void console_line(char *line)
 {

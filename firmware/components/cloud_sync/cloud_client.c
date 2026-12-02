@@ -21,6 +21,55 @@ static const char *health = "unconfigured";
 static const char *transport = "none";
 static TaskHandle_t cloud_task;
 
+static bool optional_cloud_url(const char *url)
+{
+    return !*url || (!strncmp(url, "https://", 8) && strlen(url) > 8 && strlen(url) <= 160 &&
+                     !strpbrk(url, "@?# \r\n"));
+}
+
+cJSON *cloud_config_load(void)
+{
+    char *raw = gw_config_read_alloc("cloud_v1", 2048);
+    cJSON *cfg = raw ? cJSON_Parse(raw) : NULL;
+    free(raw);
+    if (!cJSON_IsObject(cfg)) {
+        cJSON_Delete(cfg);
+        return NULL;
+    }
+    return cfg;
+}
+
+bool cloud_config_valid(const cJSON *cfg)
+{
+    if (!cJSON_IsObject(cfg))
+        return false;
+    const char *url = strval(cfg, "url"), *device = strval(cfg, "device_id"),
+               *token = strval(cfg, "token");
+    return !strncmp(url, "https://", 8) && strlen(url) <= 160 &&
+           url[strlen(url) - 1] != '/' && !strchr(url + 8, '/') &&
+           !strpbrk(url, "@?# \r\n") && *device && strlen(device) <= 64 &&
+           strlen(token) >= 16 && strlen(token) <= 220 && !strpbrk(token, "\r\n") &&
+           optional_cloud_url(strval(cfg, "history_url")) &&
+           optional_cloud_url(strval(cfg, "admin_url")) &&
+           optional_cloud_url(strval(cfg, "api_url"));
+}
+
+esp_err_t cloud_config_save(const cJSON *cfg)
+{
+    if (!cloud_config_valid(cfg))
+        return ESP_ERR_INVALID_ARG;
+    char *json = cJSON_PrintUnformatted(cfg);
+    esp_err_t err = json ? gw_config_write("cloud_v1", json) : ESP_ERR_NO_MEM;
+    free(json);
+    return err;
+}
+
+void cloud_notify_config(void)
+{
+    if (cloud_task)
+        xTaskNotifyGive(cloud_task);
+}
+
 bool cloud_cellular_allowed(void)
 {
     char value[2];
@@ -283,9 +332,7 @@ static void sync_task(void *arg)
         mailbox_collect();
         records_unlock();
         char base[170], token[225], device[65];
-        char *raw = gw_config_read_alloc("cloud_v1", 1024);
-        cJSON *cfg = raw ? cJSON_Parse(raw) : NULL;
-        free(raw);
+        cJSON *cfg = cloud_config_load();
         snprintf(base, sizeof(base), "%s", strval(cfg, "url"));
         snprintf(device, sizeof(device), "%s", strval(cfg, "device_id"));
         snprintf(token, sizeof(token), "%s", strval(cfg, "token"));

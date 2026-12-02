@@ -98,7 +98,8 @@
     compose: "写短信",
     outbox: "发件箱",
     settings: "系统设置",
-    diagnostics: "设备诊断",
+    logs: "操作日志",
+    diagnostics: "设备信息",
   };
   const navs = historyOnly
     ? [["inbox", "cloud"]]
@@ -108,6 +109,7 @@
         ["compose", "write"],
         ["outbox", "outbox"],
         ["settings", "settings"],
+        ["logs", "clock"],
         ["diagnostics", "chip"],
       ];
   const detailIds = { inbox: /^[0-9a-f]{32}$/, outbox: /^out_[0-9a-f]{32}$/ };
@@ -263,7 +265,7 @@
         button("compose", icon("write") + " 写短信", "primary")) +
       `<div class="metrics">${metric("inbox", "mail", "未读来信", s.unread)}${metric("outbox", "outbox", "待发任务", s.queued)}${metric("diagnostics", "cloud", "等待云同步", s.cloud_pending)}</div>
       <section class="panel recent-panel">${heading("最近来信", '<a href="/inbox" data-route>查看收件箱 →</a>')}${rows(recent.items, "inbox", true)}</section>
-      <div class="overview-grid"><section class="panel status-panel">${heading("设备连接", '<a href="/diagnostics" data-route>设备诊断 →</a>')}<div class="device-signal">
+      <div class="overview-grid"><section class="panel status-panel">${heading("设备连接", '<a href="/diagnostics" data-route>设备信息 →</a>')}<div class="device-signal">
       <div>${tag(s.sms_tx_ready ? "短信通道已就绪" : "短信通道待就绪", s.sms_tx_ready ? "good" : "wait")}
       <p>${esc(s.network?.ssid || "Wi-Fi 未连接")}<small>${esc(s.network?.ip || "尚未取得 IP")}</small></p></div>
       <div class="radio" aria-label="信号强度 ${bars}/5">${Array.from({ length: 5 }, (_, i) => `<i class="${i >= bars ? "off" : ""}"></i>`).join("")}</div></div>
@@ -359,15 +361,23 @@
     const s = app.settings,
       n = app.status?.network || {};
     return (
-      title("系统设置", "网络连接、资源地址与调用凭据。") +
+      title("系统设置", "网络连接、云同步、资源地址与调用凭据。") +
       `<div class="cols settings-grid"><div>` +
       section(
         "Wi-Fi 网络",
         `<p class="muted">${esc(n.ssid || "尚未连接")} · ${esc(n.ip || "")} · ${esc(n.trial === "idle" ? "待机" : word(n.trial))}</p><form id="wifi">${field("ssid", "新网络名称", "text", "required maxlength=32")}${field("password", "Wi-Fi 密码", "password", "maxlength=63 autocomplete=new-password")}${submit("试连并保存")}</form>`,
       ) +
       section(
-        "云同步",
+        "Cloudflare 同步",
+        `<p class="muted">填写 Worker 上报地址与设备凭据后，本机来信会在网络恢复时补传。上报基址只填写 HTTPS 协议与主机，末尾不加斜杠。</p><form id="cloud">${field("cloud_url", "Worker 上报基址", "url", `required maxlength=160 value="${esc(s.cloud_url)}" placeholder="https://sms-ingest.example.com"`)}${field("device_id", "设备 ID", "text", `required maxlength=64 value="${esc(s.device_id)}" placeholder="gateway-01"`)}<label class="field">上报令牌<input name="token" type="password" minlength="16" maxlength="220" autocomplete="new-password" ${s.token_set ? 'placeholder="已设置，留空保持不变"' : 'placeholder="与 Worker DEVICE_TOKEN 相同" required'}></label>${field("history_url", "云端历史页地址", "url", `maxlength=160 value="${esc(s.history_url)}" placeholder="https://sms-history.example.com/"`)}<p class="hint">${s.token_set ? "上报令牌已保存，页面不会回显。" : "尚未保存上报令牌。"}</p>${submit("保存 Cloudflare 同步")}</form>${s.history_url ? `<p class="hint"><a href="${esc(s.history_url)}" target="_blank" rel="noreferrer">打开云端历史 ↗</a></p>` : ""}`,
+      ) +
+      section(
+        "云同步策略",
         `<form id="cloud-sync"><p class="muted">Wi-Fi 断开时，可使用 SIM 卡流量同步。</p><label class="field">允许使用蜂窝网络同步<select name="allow_cellular_sync"><option value="no" ${s.allow_cellular_sync ? "" : "selected"}>关闭</option><option value="yes" ${s.allow_cellular_sync ? "selected" : ""}>开启</option></select></label>${submit("保存云同步设置")}</form>`,
+      ) +
+      section(
+        "Cloudflare 穿透",
+        `<p class="muted">保存公网入口地址，便于从外网访问管理页或调用业务 API。Tunnel 连接器仍需在现场主机运行。</p><p class="hint">本机主机名 ${esc(n.hostname || "—")} · 局域网地址 ${esc(n.ip || "—")}</p><form id="tunnel">${field("admin_url", "实时管理公网地址", "url", `maxlength=160 value="${esc(s.admin_url)}" placeholder="https://sms-admin.example.com"`)}${field("api_url", "业务 API 公网地址", "url", `maxlength=160 value="${esc(s.api_url)}" placeholder="https://sms-api.example.com"`)}${submit("保存穿透地址")}</form>${s.admin_url ? `<p class="hint"><a href="${esc(s.admin_url)}" target="_blank" rel="noreferrer">打开公网管理入口 ↗</a></p>` : ""}`,
       ) +
       section(
         "前端资源地址",
@@ -477,6 +487,15 @@
       <span class="log-meta">${l.result ? "HTTP " + esc(l.result) + " · " : ""}${esc(l.request_id || "—")} · ${esc(date(l.created))}</span>
     </div>`).join("")}</div>`;
   }
+  function logsPage(logs) {
+    return (
+      title(
+        "操作日志",
+        "查看管理员与业务 API 的近期操作记录。",
+        button("refresh", icon("refresh") + " 刷新"),
+      ) + section("近期操作", logList(logs, "暂无操作记录"))
+    );
+  }
   function diagnostics(s, logs) {
     const flash = Number(s.app_partition_size) > 0 && Number(s.app_image_size) > 0
       ? `${sizeText(s.app_image_size)} / ${sizeText(s.app_partition_size)}（${Math.round((s.app_image_size / s.app_partition_size) * 100)}%）`
@@ -484,10 +503,9 @@
     const dbm = Number.isFinite(s.signal) && s.signal >= 0 && s.signal <= 31
       ? -113 + s.signal * 2 : null;
     const failures = logs.filter((l) => l.error);
-    const operations = logs.filter((l) => !l.error).slice(0, 12);
     return (
       title(
-        "设备诊断",
+        "设备信息",
         "状态采集自本机。",
         button("refresh", icon("refresh") + " 刷新"),
       ) +
@@ -551,7 +569,6 @@
           (s.cloud_retry_in ? kv("下次重试", s.cloud_retry_in + " 秒后") : ""),
       )}
       ${section("最近失败请求", logList(failures, "暂无失败记录"))}
-      ${section("近期操作", logList(operations, "暂无操作记录"))}
       </div>`
     );
   }
@@ -562,7 +579,7 @@
     if (!root.querySelector(".shell")) shell(page, empty("正在读取数据…"));
     try {
       let body;
-      if (!historyOnly && ["home", "diagnostics", "settings"].includes(page))
+      if (!historyOnly && ["home", "logs", "diagnostics", "settings"].includes(page))
         app.status = await api("status");
       if (version !== app.ticket) return;
       if (!historyOnly && (!app.settings || page === "settings"))
@@ -580,6 +597,7 @@
         body = listPage(page, selected);
       } else if (page === "compose") body = composing();
       else if (page === "settings") body = settings(await api("admin/keys"));
+      else if (page === "logs") body = logsPage(await api("diagnostics/audit"));
       else body = diagnostics(app.status, await api("diagnostics/audit"));
       if (version === app.ticket) {
         shell(page, body);
@@ -679,6 +697,24 @@
         case "wifi":
           await api("settings/wifi/test", "POST", d);
           flash("已开始试连，60 秒内完成。连接中断时请切换至设备所在网络。");
+          break;
+        case "cloud":
+          await api("admin/settings", "PATCH", {
+            cloud_url: d.cloud_url,
+            device_id: d.device_id,
+            token: d.token,
+            history_url: d.history_url,
+          });
+          await render();
+          flash("Cloudflare 同步配置已保存。");
+          break;
+        case "tunnel":
+          await api("admin/settings", "PATCH", {
+            admin_url: d.admin_url,
+            api_url: d.api_url,
+          });
+          await render();
+          flash("穿透地址已保存。");
           break;
         case "cloud-sync":
           await api("admin/settings", "PATCH", { allow_cellular_sync: d.allow_cellular_sync === "yes" });

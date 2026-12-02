@@ -10,7 +10,6 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "mdns.h"
 #include "runtime_status.h"
 #include "values.h"
 #include <stdio.h>
@@ -89,7 +88,6 @@ static void connect_wifi(const credentials_t *c, int64_t now)
     w.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     w.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     w.sta.failure_retry_cnt = 2;
-    w.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     w.sta.pmf_cfg.capable = true;
     w.sta.pmf_cfg.required = false;
     w.sta.threshold.authmode = *c->pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
@@ -299,8 +297,8 @@ static void network_task(void *unused)
                 retry_at = 0;
                 ipv4_until = 0;
                 backoff = 1;
-                printf("\n4GWIFI LAN http://" IPSTR "/ HTTPS=https://%s.local/\n", IP2STR(&ip.ip),
-                       hostname);
+                printf("\n4GWIFI LAN http://" IPSTR "/ HTTPS=https://" IPSTR "/\n",
+                       IP2STR(&ip.ip), IP2STR(&ip.ip));
                 if (trial_until) {
                     if (save_wifi()) {
                         saved = candidate;
@@ -555,10 +553,6 @@ esp_err_t gw_wifi_start(void)
     if (esp_wifi_get_max_tx_power(&actual_power) == ESP_OK && actual_power >= 0)
         ESP_LOGI(TAG, "Wi-Fi radio ready: CN(1-13), HT20, PS=none, max_tx=%d.%02d dBm",
                  (int)(actual_power / 4), (int)((actual_power % 4) * 25));
-    if (mdns_init() == ESP_OK) {
-        mdns_hostname_set(hostname);
-        mdns_service_add(NULL, "_https", "_tcp", 443, NULL, 0);
-    }
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     esp_netif_sntp_init(&sntp);
     return xTaskCreate(network_task, "gw_wifi", 5120, NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
