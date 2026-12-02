@@ -4,7 +4,7 @@
 
 ## 1. 首次安装固件
 
-若设备已经运行本项目固件，直接进入第 2 步。全新安装会改写开发板分区。请在能访问实物的 ESP-IDF PowerShell 中先保存原厂整片镜像，并将备份留在本机。
+已有本项目固件的设备要升级时，使用下方的应用升级包。全新安装会改写开发板分区。请在能访问实物的 ESP-IDF PowerShell 中先保存原厂整片镜像，并将备份留在本机。
 
 ```powershell
 $backup = Join-Path $env:USERPROFILE ('4gwifi-factory-{0}.bin' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -17,6 +17,24 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $backup
 如需保留原厂来信，应在原程序内另行导出核对。按 README 构建固件后，在 `firmware` 目录运行 `idf.py -p COM8 flash`。每次烧写使用同一版本构建目录中的启动程序、分区表与应用。
 
 短信数据分区位于 `0x350000`，长度 `0xA0000`。首次安装遇到“存储只读或不可用”时，先确认备份、分区地址和该区域的原有内容。仅在确认放弃该区域全部旧数据后，才可在现场用 `python -m esptool --port COM8 erase-region 0x350000 0xA0000` 清除该区域，然后重启设备。正常重配 Wi-Fi 和找回管理员均不需要这一步。
+
+### 1.1 升级已配置的设备
+
+下载并解压 Actions 的 `4gwifi-esp32c3-upgrade`，在包内运行 `python .\upgrade.py --port COM8`。运行需要 esptool 5.7 或更新的 5.x 版本。工具先校验应用和分区表文件的 SHA-256，再读取板端的分区表及 OTA 启动记录。当前 USB 升级包适用于项目默认分区及默认启动槽 `ota_0`。如果工具报告布局或启动槽不匹配，先核对板端固件版本和分区，保留原始数据。
+
+升级完成后，用原管理员密码登录，并核对 Wi-Fi、收发件、机器 Key 和云同步配置。升级写入期间保持 USB 供电。若中途断开，重新连接并运行同一应用升级工具。
+
+对于本机构建，在项目根目录执行以下命令，把同一次构建生成的应用和分区表整理成升级包。
+
+```powershell
+$package = Join-Path $PWD 'firmware/build/upgrade'
+New-Item -ItemType Directory -Force -Path $package | Out-Null
+Copy-Item -Path firmware/build/wifi4g_gateway.bin,firmware/build/partition_table/partition-table.bin -Destination $package
+Get-ChildItem -LiteralPath $package -Filter '*.bin' | ForEach-Object {
+    '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.Name
+} | Set-Content -Encoding ascii -LiteralPath (Join-Path $package 'SHA256SUMS')
+python tools/upgrade.py --package $package --port COM8
+```
 
 ## 2. 可选：通过 USB 初始化 HTTPS 设备证书
 

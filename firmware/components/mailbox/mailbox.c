@@ -54,8 +54,29 @@ static int64_t age(const cJSON *o)
 {
     if (!strcmp(strval(o, "boot"), boot_id()))
         return monotime() - numval(o, "tick");
-    int t = numval(o, "created");
-    return t && utc_now() >= t ? utc_now() - t : -1;
+    int64_t created = numval(o, "created"), now = utc_now();
+    return created > 0 && now >= created ? now - created : -1;
+}
+// If a previous boot had no usable wall clock, start a bounded window at this boot.
+static int64_t bounded_age(const cJSON *o)
+{
+    int64_t elapsed = age(o);
+    return elapsed >= 0 ? elapsed : monotime();
+}
+
+static void mark_ended(cJSON *o)
+{
+    setnum(o, "ended", utc_now());
+    setnum(o, "ended_tick", monotime());
+    setstr(o, "ended_boot", boot_id());
+}
+
+static int64_t terminal_age(const cJSON *o)
+{
+    if (!strcmp(strval(o, "ended_boot"), boot_id()))
+        return monotime() - numval(o, "ended_tick");
+    int64_t ended = numval(o, "ended"), now = utc_now();
+    return ended > 0 && now >= ended ? now - ended : monotime();
 }
 static void timestamp(cJSON *o)
 {
@@ -123,6 +144,32 @@ cJSON *mailbox_public(const cJSON *o, bool admin, bool detail)
     }
     return v;
 }
+
+// Caller holds the records lock. Recognize an in-flight occurrence from older firmware
+// only when its original acceptance was at or after this occurrence's scheduled time.
+int mailbox_scheduled_receipt(const char *run_id, const cJSON *schedule, int64_t scheduled_at,
+                              cJSON **reply)
+{
+    for (int i = 0; i < record_slots(); i++) {
+        if (record_kind(i) != GW_OUT)
+            continue;
+        cJSON *row = record_get(i);
+        if (!row)
+            return 507;
+        const char *key = strval(row, "key");
+        bool legacy = !strcmp(key, strval(schedule, "id")) &&
+                      numval(row, "created") >= scheduled_at &&
+                      strcmp(strval(row, "id"), strval(schedule, "outbox_id"));
+        bool found = !strcmp(strval(row, "owner"), "admin") && (!strcmp(key, run_id) || legacy);
+        if (found)
+            *reply = mailbox_public(row, false, false);
+        cJSON_Delete(row);
+        if (found)
+            return *reply && *strval(*reply, "id") ? 200 : 507;
+    }
+    return 404;
+}
+
 int mailbox_enqueue(const char *owner, const char *key, const cJSON *body, cJSON **reply)
 {
     const char *allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-";
@@ -152,7 +199,7 @@ int mailbox_enqueue(const char *owner, const char *key, const cJSON *body, cJSON
                 return same ? 200 : 409;
             }
             pending += active(o);
-            int64_t elapsed = age(o);
+            int64_t elapsed = bounded_age(o);
             int count = numval(o, "parts_total");
             if (elapsed < 60) {
                 minute += count;
@@ -333,13 +380,13 @@ int mailbox_edit(const char *id, bool remove, bool read, bool confirm)
     return ok ? 200 : 507;
 }
 static int64_t last_collect = -60;
-void mailbox_collect(void)
+void mailbox_collect(bool local_only)
 {
     if (monotime() - last_collect < 30)
         return;
     last_collect = monotime();
-    // Keep accepted tasks and at least 24h of terminal receipts. Cloud-confirmed
-    // tombstones can be reclaimed once the modem replay window has passed.
+    // Keep accepted tasks and at least 24h of terminal receipts. Local deletions
+    // keep a short PDU replay window, and archived deletions wait for a cloud receipt.
     int total = 0, oldest = -1;
     unsigned rank = UINT32_MAX;
     bool prefer_read = false;
@@ -349,22 +396,29 @@ void mailbox_collect(void)
             if (!r)
                 continue;
             if (record_kind(i) == GW_IN) {
+                bool deleted = flag(r, "deleted"), synced = flag(r, "synced");
+                bool cleared = !slot_pending(r);
+                if (local_only && deleted && !synced && cleared && bounded_age(r) >= 300 &&
+                    record_drop(i)) {
+                    cJSON_Delete(r);
+                    continue;
+                }
                 total++;
-                bool eligible =
-                    flag(r, "synced") && !flag(r, "dirty") &&
-                    (!strcmp(strval(r, "assembly_state"), "complete") || flag(r, "deleted")) &&
-                    !slot_pending(r) && age(r) >= 86400;
-                bool read = flag(r, "read") || flag(r, "deleted");
+                bool eligible = synced && !flag(r, "dirty") && cleared && bounded_age(r) >= 86400;
+                if (deleted && eligible && record_drop(i)) {
+                    total--;
+                    cJSON_Delete(r);
+                    continue;
+                }
+                eligible = eligible && !deleted && !strcmp(strval(r, "assembly_state"), "complete");
+                bool read = flag(r, "read");
                 if (eligible &&
                     ((read && !prefer_read) || (read == prefer_read && record_seq(i) < rank))) {
                     oldest = i;
                     rank = record_seq(i);
                     prefer_read = read;
                 }
-                if (flag(r, "deleted") && eligible)
-                    record_drop(i);
-            } else if (record_kind(i) == GW_OUT && !active(r) && numval(r, "ended") &&
-                       utc_now() - numval(r, "ended") > 86400 &&
+            } else if (record_kind(i) == GW_OUT && !active(r) && terminal_age(r) >= 86400 &&
                        (flag(r, "deleted") || record_bytes(GW_OUT) > 76 * 1024 || record_slots() > 180))
                 record_drop(i);
             cJSON_Delete(r);
@@ -703,9 +757,9 @@ cJSON *mailbox_next(void)
                                  : strcmp(sim_id, strval(r, "sim")) ? "original_sim"
                                  : !registered || !pdu_mode         ? "searching"
                                                                     : "";
-            if (elapsed >= 600) {
+            if ((elapsed >= 0 ? elapsed : monotime()) >= 600) {
                 setstr(r, "status", numval(r, "parts_submitted") ? "partial" : "expired");
-                setnum(r, "ended", utc_now());
+                mark_ended(r);
                 record_save(GW_OUT, r);
             } else if (*reason && strcmp(reason, strval(r, "hold_reason"))) {
                 setstr(r, "status", "waiting_network");
@@ -733,7 +787,7 @@ int mailbox_cancel(const char *id)
             const char *terminal = numval(r, "parts_submitted") ? "partial" : "failed";
             setstr(r, "status", terminal);
             setstr(r, "error", "CANCELLED_BY_ADMIN");
-            setnum(r, "ended", utc_now());
+            mark_ended(r);
             result = !strcmp(strval(r, "status"), terminal) && record_save(GW_OUT, r) ? 200 : 507;
         }
     }
@@ -783,7 +837,7 @@ bool mailbox_part(cJSON *r, const char *state, int mr, const char *error)
         if (error && *error)
             setstr(r, "error", error);
         if (!active(r))
-            setnum(r, "ended", utc_now());
+            mark_ended(r);
     }
     const char *expected = arming                      ? "sending"
                            : !strcmp(state, "unknown") ? "unknown"

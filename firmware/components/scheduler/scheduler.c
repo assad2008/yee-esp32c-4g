@@ -105,14 +105,35 @@ static void make_room_for_run(const char *id)
     }
 }
 
-static void finish(cJSON *schedule, bool success, const char *error, const char *outbox, int parts,
-                   int64_t now)
+static void advance_schedule(cJSON *schedule, const cJSON *run, int64_t now)
+{
+    const char *outbox = strval(run, "outbox_id"), *error = strval(run, "error");
+    setnum(schedule, "run_count", numval(schedule, "run_count") + 1);
+    setnum(schedule, "executed_at", number64(run, "created"));
+    if (*outbox)
+        setstr(schedule, "outbox_id", outbox);
+    else
+        cJSON_DeleteItemFromObject(schedule, "outbox_id");
+    if (*error)
+        setstr(schedule, "error", error);
+    else
+        cJSON_DeleteItemFromObject(schedule, "error");
+    if (!strcmp(repeat_of(schedule), "none")) {
+        setstr(schedule, "status", !strcmp(strval(run, "status"), "accepted") ? "done" : "failed");
+    } else {
+        setstr(schedule, "status", "pending");
+        setnum(schedule, "at", next_time(schedule, now));
+    }
+    if (!record_save(GW_SCHED, schedule))
+        ESP_LOGW(TAG, "Cannot update schedule %s", strval(schedule, "id"));
+}
+
+static void finish(cJSON *schedule, const char *run_id, bool success, const char *error,
+                   const char *outbox, int parts, int64_t now)
 {
     const char *id = strval(schedule, "id");
     if (strncmp(id, "sch_", 4) || strlen(id) != 36)
         return;
-    char run_id[37];
-    run_id_for(schedule, run_id);
     cJSON *run = cJSON_CreateObject();
     if (run) {
         setstr(run, "id", run_id);
@@ -128,29 +149,13 @@ static void finish(cJSON *schedule, bool success, const char *error, const char 
         if (*error)
             setstr(run, "error", error);
         make_room_for_run(run_id);
-        if (!record_save(GW_RUN, run))
+        if (record_save(GW_RUN, run))
+            advance_schedule(schedule, run, now);
+        else
             ESP_LOGW(TAG, "Cannot save scheduled run %s", run_id);
         cJSON_Delete(run);
     } else
         ESP_LOGW(TAG, "Cannot allocate scheduled run");
-    setnum(schedule, "run_count", numval(schedule, "run_count") + 1);
-    setnum(schedule, "executed_at", now);
-    if (*outbox)
-        setstr(schedule, "outbox_id", outbox);
-    else
-        cJSON_DeleteItemFromObject(schedule, "outbox_id");
-    if (*error)
-        setstr(schedule, "error", error);
-    else
-        cJSON_DeleteItemFromObject(schedule, "error");
-    if (!strcmp(repeat_of(schedule), "none")) {
-        setstr(schedule, "status", success ? "done" : "failed");
-    } else {
-        setstr(schedule, "status", "pending");
-        setnum(schedule, "at", next_time(schedule, now));
-    }
-    if (!record_save(GW_SCHED, schedule))
-        ESP_LOGW(TAG, "Cannot update schedule %s", id);
 }
 
 static int create_locked(const cJSON *body, cJSON **reply)
@@ -366,6 +371,43 @@ cJSON *scheduler_page(void)
     return o;
 }
 
+static void execute(cJSON *schedule, bool expired, int64_t now)
+{
+    char run_id[37];
+    run_id_for(schedule, run_id);
+    int slot = record_find(run_id);
+    if (record_kind(slot) == GW_RUN) {
+        cJSON *run = record_get(slot);
+        if (run)
+            advance_schedule(schedule, run, now);
+        cJSON_Delete(run);
+        return;
+    }
+
+    cJSON *reply = NULL;
+    int status = mailbox_scheduled_receipt(run_id, schedule, number64(schedule, "at"), &reply);
+    if (status == 507) {
+        cJSON_Delete(reply);
+        return;
+    }
+    if (status == 404) {
+        if (expired) {
+            finish(schedule, run_id, false, "SCHEDULE_EXPIRED", "", 0, now);
+            return;
+        }
+        status = mailbox_enqueue("admin", run_id, schedule, &reply);
+    }
+    if ((status == 200 || status == 202) && *strval(reply, "id")) {
+        finish(schedule, run_id, true, "", strval(reply, "id"), numval(reply, "parts_total"), now);
+    } else if (status == 400 || status == 409 || status == 422 ||
+               (!expired && status != 200 && status != 202 && retry_minutes_of(schedule) == 0)) {
+        const char *code = strval(reply, "code");
+        finish(schedule, run_id, false, *code ? code : status == 429 ? "RATE_LIMITED" : "SEND_FAILED",
+               "", 0, now);
+    }
+    cJSON_Delete(reply);
+}
+
 static void tick(void)
 {
     int64_t now = utc_now();
@@ -393,33 +435,12 @@ static void tick(void)
         }
         cJSON_Delete(r);
     }
-    if (expired >= 0) {
-        cJSON *schedule = record_get(expired);
-        if (schedule) {
-            finish(schedule, false, "SCHEDULE_EXPIRED", "", 0, now);
-            cJSON_Delete(schedule);
-        }
-        records_unlock();
-        return;
-    }
-    if (due >= 0) {
-        cJSON *schedule = record_get(due), *reply = NULL;
-        if (schedule) {
-            int retry = retry_minutes_of(schedule);
-            int status = mailbox_enqueue("admin", strval(schedule, "id"), schedule, &reply);
-            if (status == 200 || status == 202) {
-                finish(schedule, true, "", strval(reply, "id"), numval(reply, "parts_total"), now);
-            } else {
-                const char *code = strval(reply, "code");
-                if (!*code)
-                    code = status == 429 ? "RATE_LIMITED" : "SEND_FAILED";
-                if (status == 400 || status == 409 || status == 422 || retry == 0 ||
-                    now > due_at + (int64_t)retry * 60)
-                    finish(schedule, false, code, "", 0, now);
-            }
-            cJSON_Delete(reply);
-            cJSON_Delete(schedule);
-        }
+    int selected = expired >= 0 ? expired : due;
+    if (selected >= 0) {
+        cJSON *schedule = record_get(selected);
+        if (schedule)
+            execute(schedule, expired >= 0, now);
+        cJSON_Delete(schedule);
     }
     records_unlock();
 }

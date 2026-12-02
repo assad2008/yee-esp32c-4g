@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "mailbox.h"
 #include "modem_probe.h"
+#include "nvs.h"
 #include "runtime_status.h"
 #include "sync_receipt.h"
 #include <stdio.h>
@@ -328,8 +329,12 @@ static void sync_task(void *arg)
                 monotime() >= server_retry_at)
                 break;
         }
+        char config_probe[1];
+        // A configured but unreadable record still needs its pending cloud deletions.
+        bool local_only = gw_config_read("cloud_v1", config_probe, sizeof(config_probe)) ==
+                          ESP_ERR_NVS_NOT_FOUND;
         records_lock();
-        mailbox_collect();
+        mailbox_collect(local_only);
         records_unlock();
         char base[170], token[225], device[65];
         cJSON *cfg = cloud_config_load();
@@ -378,7 +383,6 @@ static void sync_task(void *arg)
             }
             cJSON_Delete(r);
         }
-        mailbox_collect();
         records_unlock();
         if (!item) {
             delay = 3;

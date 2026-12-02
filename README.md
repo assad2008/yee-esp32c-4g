@@ -15,13 +15,20 @@
 
 首次写板前，按[配网指南](docs/provisioning.md#1-首次安装固件)备份原厂 4 MiB Flash。下面的串口示例使用 `COM8`，请在 Windows 设备管理器中核对实际端口。烧录或运行 USB 工具前，先关闭串口监视器。
 
-- **使用 CI 固件**。在 [GitHub Actions](https://github.com/assad2008/yee-esp32c-4g/actions/workflows/firmware.yml) 中打开所需提交对应的构建记录，下载 `4gwifi-esp32c3`。解压后，在镜像目录运行 `Get-FileHash -Algorithm SHA256 .\merged-binary.bin`，将输出与同包的 `SHA256SUMS` 核对。校验通过后，用安装了 esptool 的 Python 执行以下命令。
+- **升级已配置的设备**。从 [GitHub Actions](https://github.com/assad2008/yee-esp32c-4g/actions/workflows/firmware.yml) 下载 `4gwifi-esp32c3-upgrade`，解压后在包内执行下面的命令。工具会校验文件、设备分区表与启动槽，只写应用区，保留配网、管理员密码、Key、SIM 绑定和短信数据。
+
+  ```powershell
+  python -m pip install "esptool>=5.7,<6"
+  python .\upgrade.py --port COM8
+  ```
+
+- **首次安装 CI 固件**。从 Actions 下载 `4gwifi-esp32c3-first-install`，在镜像目录用 `Get-FileHash -Algorithm SHA256 .\merged-binary.bin` 核对同包的 `SHA256SUMS`。以下命令会覆盖镜像范围内的配置区，仅用于首次安装。
 
   ```powershell
   python -m esptool --chip esp32c3 --port COM8 write-flash 0x0 .\merged-binary.bin
   ```
 
-- **使用本机构建的固件**。在[构建完成](#构建固件和前端)后，从 `firmware` 目录执行 `idf.py -p COM8 flash`。启动程序、分区表和应用应来自同一次构建。
+- **使用本机构建的固件**。首次安装从 `firmware` 目录执行 `idf.py -p COM8 flash`。已有设备的升级见[配网指南](docs/provisioning.md#11-升级已配置的设备)。
 
 ### 配网与登录
 
