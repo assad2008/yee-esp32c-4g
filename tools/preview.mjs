@@ -158,6 +158,7 @@ export function previewServer() {
           signal: 23,
           model: "ML307A",
           cell_operator: "46011",
+          cell_number: "+8613800138000",
           cell_act: 7,
           cell_reg: 1,
           cell_attached: 1,

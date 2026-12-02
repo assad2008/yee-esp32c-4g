@@ -97,6 +97,15 @@ int gw_core_checks(void)
     CHECK(gw_at_sim_state("+CPIN: ") == GW_SIM_UNKNOWN);
     CHECK(gw_at_sim_state("+CME ERROR: 10") == GW_SIM_UNKNOWN);
 
+    char number[32];
+    CHECK(gw_at_cnum_number("+CNUM: \"Work\",\"+8613800138000\",145", number, sizeof(number)));
+    CHECK(strcmp(number, "+8613800138000") == 0);
+    CHECK(gw_at_cnum_number("+CNUM: ,\"13800138000\",129", number, sizeof(number)));
+    CHECK(strcmp(number, "13800138000") == 0);
+    CHECK(!gw_at_cnum_number("+CNUM: \"Work\",\"\",145", number, sizeof(number)));
+    CHECK(!gw_at_cnum_number("+CNUM: \"Work\",\"+8613800138000\",145", number, 8));
+    CHECK(!gw_at_cnum_number("+CPIN: READY", number, sizeof(number)));
+
     fake_sender_t s = {.arm_ok = true, .finish_ok = true, .outcome = GW_MODEM_ACCEPTED};
     gw_send_ports_t ports = {&s, stage, cancel, persist, commit};
     CHECK(gw_send_part(GW_PART_PENDING, "0000", 1, &ports) == GW_PART_SUBMITTED);

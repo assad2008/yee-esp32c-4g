@@ -27,3 +27,5 @@ typedef struct {
 void gw_at_feed(gw_at_stream_t *stream, const uint8_t *bytes, size_t size,
                 gw_at_listener_t listener, void *context);
 gw_sim_state_t gw_at_sim_state(const char *line);
+// Extracts the subscriber number from a +CNUM response line.
+bool gw_at_cnum_number(const char *line, char *number, size_t size);

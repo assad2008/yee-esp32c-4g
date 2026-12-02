@@ -24,6 +24,39 @@ gw_sim_state_t gw_at_sim_state(const char *line)
     return GW_SIM_UNKNOWN;
 }
 
+bool gw_at_cnum_number(const char *line, char *number, size_t size)
+{
+    if (!number || size < 2 || !starts_with(line, "+CNUM:"))
+        return false;
+
+    // The number is the last quoted field that only contains dial characters.
+    // Some modems omit the alpha field, leaving the number as the first field.
+    const char *best = NULL;
+    size_t best_length = 0;
+    for (const char *quote = line; (quote = strchr(quote, '"')) != NULL;) {
+        const char *end = strchr(++quote, '"');
+        if (!end)
+            break;
+        const size_t length = (size_t)(end - quote);
+        bool valid = length > 0 && length < size;
+        for (size_t i = 0; valid && i < length; i++) {
+            const char c = quote[i];
+            if (c != '+' && (c < '0' || c > '9'))
+                valid = false;
+        }
+        if (valid) {
+            best = quote;
+            best_length = length;
+        }
+        quote = end + 1;
+    }
+    if (!best)
+        return false;
+    memcpy(number, best, best_length);
+    number[best_length] = '\0';
+    return true;
+}
+
 static bool is_hex_pdu(const char *line)
 {
     const size_t len = strlen(line);

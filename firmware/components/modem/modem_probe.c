@@ -52,6 +52,7 @@ static void slot_result(slot_t slot, const char *reason)
 }
 static char bank[3] = "SM", listed_bank[3], seen_card[32], model[64], revision[64];
 static char cell_operator[32];
+static char cell_number[32];
 static int cell_act = -1, cell_reg_state = -1, cell_attached = -1;
 static bool identified, scan_complete;
 static uint8_t seen_slots[128];
@@ -68,6 +69,7 @@ void gw_modem_identity(cJSON *out)
     setstr(out, "model", model);
     setstr(out, "revision", revision);
     setstr(out, "cell_operator", cell_operator);
+    setstr(out, "cell_number", cell_number);
     setnum(out, "cell_act", cell_act);
     setnum(out, "cell_reg", cell_reg_state);
     setnum(out, "cell_attached", cell_attached);
@@ -346,7 +348,7 @@ static bool direct_mode(void)
 }
 static void poll_radio(void)
 {
-    char id[32] = "", op[32] = "";
+    char id[32] = "", op[32] = "", number[32] = "";
     int signal = -1, reg = -1, act = -1, attached = -1;
     resync(NULL);
     gw_status_set(GW_MODEM_RESPONDING, synchronized);
@@ -387,6 +389,9 @@ static void poll_radio(void)
     if (sim_state == GW_SIM_PIN_REQUIRED) { rx = "sim_pin"; goto done; }
     if (sim_state == GW_SIM_PUK_REQUIRED) { rx = "sim_puk"; goto done; }
     if (sim_state != GW_SIM_READY || !query_card(id)) goto done;
+    // CNUM is carrier-dependent and may return OK without a number.
+    if (optional_command("AT+CNUM", "+CNUM:", 2000))
+        gw_at_cnum_number(result.line, number, sizeof(number));
     if (strcmp(blocked_card, id)) {
         records_lock();
         nblocked = 0;
@@ -453,6 +458,7 @@ done:
     __atomic_store_n(&cellular_registered, registered && synchronized, __ATOMIC_RELAXED);
     records_lock();
     snprintf(cell_operator, sizeof(cell_operator), "%s", op);
+    snprintf(cell_number, sizeof(cell_number), "%s", number);
     cell_act = act;
     cell_reg_state = reg;
     cell_attached = attached;

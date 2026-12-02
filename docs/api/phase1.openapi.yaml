@@ -23,6 +23,7 @@ paths:
                   rx_description: {type: string}
                   rx_slot_error: {type: string}
                   cell_operator: {type: string}
+                  cell_number: {type: string, description: SIM 卡中保存的本机号码，模组或运营商未提供时为空}
                   cell_act: {type: integer, description: 3GPP AcT，7 表示 LTE}
                   cell_reg: {type: integer, description: CEREG 状态，5 表示漫游}
                   cell_attached: {type: integer, description: 1 已附着，0 未附着，-1 未知}

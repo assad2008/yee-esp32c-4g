@@ -112,6 +112,7 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         signal_history: [20, 23],
         unread: 1,
         cell_operator: "46011", cell_act: 7, cell_reg: 1, cell_attached: 1,
+        cell_number: "+8613800138000",
         now: 1760000000, uptime: 3720, time_trusted: true, cpu_percent: 8,
         flash_size: 4 * 1024 * 1024, app_partition: "ota_0",
         app_partition_size: 0x1a0000, app_image_size: 1280 * 1024,
@@ -416,7 +417,7 @@ test("diagnostics shows a retained slot, physical capacity and the cloud failure
   const ui = mount();
   await new Promise(r => setImmediate(r));
   await ui.go("diagnostics");
-  for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "中国电信（46011）", "CPU 占用", "应用占用"])
+  for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "中国电信（46011）", "SIM 号码", "+8613800138000", "CPU 占用", "应用占用"])
     assert.ok(ui.root.innerHTML.includes(label), label);
 });
 test("operation logs are a separate page below system settings", async () => {

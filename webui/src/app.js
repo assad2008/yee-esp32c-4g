@@ -714,6 +714,7 @@
           kv("模组固件", s.revision || "尚未识别") +
           kv("模组通信", s.modem_responding ? "有应答" : "无应答") +
           kv("运营商", operatorText(s.cell_operator)) +
+          kv("SIM 号码", s.cell_number || (s.sim_ready ? "SIM 卡未提供" : "待识别")) +
           kv("网络制式", cellModes[s.cell_act] || "—") +
           kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
           kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
