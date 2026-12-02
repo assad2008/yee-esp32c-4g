@@ -19,6 +19,8 @@
     scheduleEdit: null,
     scheduleItems: [],
     probe: null,
+    logs: [],
+    logPage: 0,
     timer: 0,
   };
   const paths = {
@@ -107,27 +109,27 @@
   };
   const labels = {
     home: "设备概览",
-    inbox: historyOnly ? "云端收件历史" : "收件箱",
     compose: "写短信",
-    scheduled: "定时短信",
+    inbox: historyOnly ? "云端收件历史" : "收件箱",
     outbox: "发件箱",
+    scheduled: "定时短信",
     library: "联系人与模板",
+    diagnostics: "设备信息",
     settings: "系统设置",
     logs: "操作日志",
-    diagnostics: "设备信息",
   };
   const navs = historyOnly
     ? [["inbox", "cloud"]]
     : [
         ["home", "home"],
-        ["inbox", "inbox"],
         ["compose", "write"],
+        ["inbox", "inbox"],
         ["outbox", "outbox"],
         ["scheduled", "calendar"],
         ["library", "book"],
+        ["diagnostics", "chip"],
         ["settings", "settings"],
         ["logs", "clock"],
-        ["diagnostics", "chip"],
       ];
   const detailIds = { inbox: /^[0-9a-f]{32}$/, outbox: /^out_[0-9a-f]{32}$/ };
   function readRoute(path) {
@@ -219,8 +221,8 @@
     `<div class="panelhead"><h2>${esc(name)}</h2>${action}</div>`;
   const button = (action, label, cls = "") =>
     `<button type="button" data-do="${action}" class="${cls}">${label}</button>`;
-  const section = (name, body) =>
-    `<section class="panel">${heading(name)}${body}</section>`;
+  const section = (name, body, action = "") =>
+    `<section class="panel">${heading(name, action)}${body}</section>`;
   const submit = (label) =>
     `<button class="primary" type="submit">${label}</button>`;
   function flash(text) {
@@ -272,9 +274,9 @@
   function shell(page, body) {
     const link = ([route, glyph]) =>
       `<a class="navlink ${page === route ? "active" : ""}" href="/${route}" data-route ${page === route ? 'aria-current="page"' : ""}>${icon(glyph)}${labels[route]}</a>`;
-    const navigation = historyOnly
-      ? navs.map(link).join("")
-      : `${[navs[2], navs[4]].map(link).join("")}<div class="nav-group">${[navs[0], navs[1], navs[3]].map(link).join("")}</div><div class="nav-group">${navs.slice(5).map(link).join("")}</div>`;
+    const navigation = (historyOnly ? [navs] : [navs.slice(0, 6), navs.slice(6)])
+      .map((group) => `<div class="nav-group">${group.map(link).join("")}</div>`)
+      .join("");
     const device = historyOnly ? "云端历史" : app.status?.network?.hostname || "本机设备";
     const connection = app.status && !historyOnly
       ? `<span class="top-connection ${app.status.wifi_has_ip ? "online" : ""}"><i class="dot"></i>${app.status.wifi_has_ip ? "局域网已连接" : "局域网未就绪"}</span>`
@@ -521,57 +523,62 @@
   }
   function settings(keys) {
     const s = app.settings,
-      n = app.status?.network || {};
+      n = app.status?.network || {},
+      tokenNote = s.token_set
+        ? "上报令牌已保存，页面不会回显。"
+        : "尚未保存上报令牌。",
+      keyList = keys.length
+        ? keys
+            .map(
+              (k) =>
+                `<div class="kv"><span>${esc(k.owner)}<small class="hint mono">${esc(k.id)}</small></span><button data-revoke="${esc(k.id)}" class="danger">撤销</button></div>`,
+            )
+            .join("")
+        : '<p class="hint">尚未签发调用凭据。新签发的 Key 仅显示一次，请及时保存。</p>';
     return (
-      title("系统设置", "网络连接、云同步、资源地址与调用凭据。") +
-      `<div class="cols settings-grid"><div>` +
-      section(
+      title("系统设置", "管理网络、云同步、安全与显示选项。") +
+      `<div class="settings-grid">
+      ${section(
         "Wi-Fi 网络",
         `<p class="muted">${esc(n.ssid || "尚未连接")} · ${esc(n.ip || "")} · ${esc(n.trial === "idle" ? "待机" : word(n.trial))}</p><form id="wifi">${field("ssid", "新网络名称", "text", "required maxlength=32")}${field("password", "Wi-Fi 密码", "password", "maxlength=63 autocomplete=new-password")}${submit("试连并保存")}</form>`,
-      ) +
-      section(
-        "Cloudflare 同步",
-        `<p class="muted">填写 Worker 上报地址与设备凭据后，本机来信会在网络恢复时补传。上报基址只填写 HTTPS 协议与主机，末尾不加斜杠。</p><form id="cloud">${field("cloud_url", "Worker 上报基址", "url", `required maxlength=160 value="${esc(s.cloud_url)}" placeholder="https://sms-ingest.example.com"`)}${field("device_id", "设备 ID", "text", `required maxlength=64 value="${esc(s.device_id)}" placeholder="gateway-01"`)}<label class="field">上报令牌<input name="token" type="password" minlength="16" maxlength="220" autocomplete="new-password" ${s.token_set ? 'placeholder="已设置，留空保持不变"' : 'placeholder="与 Worker DEVICE_TOKEN 相同" required'}></label>${field("history_url", "云端历史页地址", "url", `maxlength=160 value="${esc(s.history_url)}" placeholder="https://sms-history.example.com/"`)}<p class="hint">${s.token_set ? "上报令牌已保存，页面不会回显。" : "尚未保存上报令牌。"}</p>${submit("保存 Cloudflare 同步")}</form>${s.history_url ? `<p class="hint"><a href="${esc(s.history_url)}" target="_blank" rel="noreferrer">打开云端历史 ↗</a></p>` : ""}`,
-      ) +
-      section(
+      )}
+      ${section(
         "云同步策略",
         `<form id="cloud-sync"><p class="muted">Wi-Fi 断开时，可使用 SIM 卡流量同步。</p><label class="field">允许使用蜂窝网络同步<select name="allow_cellular_sync"><option value="no" ${s.allow_cellular_sync ? "" : "selected"}>关闭</option><option value="yes" ${s.allow_cellular_sync ? "selected" : ""}>开启</option></select></label>${submit("保存云同步设置")}</form>`,
-      ) +
-      section(
+      )}
+      ${section(
+        "Cloudflare 同步",
+        `<p class="muted">填写 Worker 上报地址与设备凭据后，本机来信会在网络恢复时补传。上报基址只填写 HTTPS 协议与主机，末尾不加斜杠。</p><form id="cloud">${field("cloud_url", "Worker 上报基址", "url", `required maxlength=160 value="${esc(s.cloud_url)}" placeholder="https://sms-ingest.example.com"`)}${field("device_id", "设备 ID", "text", `required maxlength=64 value="${esc(s.device_id)}" placeholder="gateway-01"`)}<label class="field">上报令牌<input name="token" type="password" minlength="16" maxlength="220" autocomplete="new-password" ${s.token_set ? 'placeholder="已设置，留空保持不变"' : 'placeholder="与 Worker DEVICE_TOKEN 相同" required'}></label>${field("history_url", "云端历史页地址", "url", `maxlength=160 value="${esc(s.history_url)}" placeholder="https://sms-history.example.com/"`)}<p class="hint">${tokenNote}</p>${submit("保存 Cloudflare 同步")}</form>${s.history_url ? `<p class="hint"><a href="${esc(s.history_url)}" target="_blank" rel="noreferrer">打开云端历史 ↗</a></p>` : ""}`,
+      )}
+      ${section(
         "Cloudflare 穿透",
         `<p class="muted">保存公网入口地址，便于从外网访问管理页或调用业务 API。Tunnel 连接器仍需在现场主机运行。</p><p class="hint">本机主机名 ${esc(n.hostname || "—")} · 局域网地址 ${esc(n.ip || "—")}</p><form id="tunnel">${field("admin_url", "实时管理公网地址", "url", `maxlength=160 value="${esc(s.admin_url)}" placeholder="https://sms-admin.example.com"`)}${field("api_url", "业务 API 公网地址", "url", `maxlength=160 value="${esc(s.api_url)}" placeholder="https://sms-api.example.com"`)}${submit("保存穿透地址")}</form>${s.admin_url ? `<p class="hint"><a href="${esc(s.admin_url)}" target="_blank" rel="noreferrer">打开公网管理入口 ↗</a></p>` : ""}`,
-      ) +
-      section(
-        "前端资源地址",
-        `<form id="cdn">${field("url", "HTTPS CDN 基址", "url", `required value="${esc(s.asset_base_url)}" placeholder="https://cdn.example.com/4gwifi/"`)}<div class="actions">${submit("校验并保存")}${button("reset-assets", "恢复本机界面")}</div></form>`,
-      ) +
-      section(
-        "配置备份",
-        `<p class="muted">备份包含 Wi-Fi 密码、云同步令牌、限额、联系人和模板，请妥善保管文件。</p><p class="hint"><a href="/api/v1/backup">下载配置备份</a></p><label class="field">选择备份文件<input type="file" id="backup-file" accept="application/json,.json"></label>${button("restore-backup", "恢复配置")}`,
-      ) +
-      section("离线管理", '<a href="/basic">打开本机基础管理 →</a>') +
-      section(
-        "修改管理员密码",
-        `<form id="password">${field("old", "当前密码", "password", "required autocomplete=current-password")}${field("password", "新密码", "password", "required minlength=10 maxlength=128 autocomplete=new-password")}${submit("保存密码")}</form>`,
-      ) +
-      `</div><div>` +
-      section(
+      )}
+      ${section(
         "业务 API Key",
-        `${keys.map((k) => `<div class="kv"><span>${esc(k.owner)}<small class="hint mono">${esc(k.id)}</small></span><button data-revoke="${esc(k.id)}" class="danger">撤销</button></div>`).join("")}<form id="issue">${field("owner", "调用方标识", "text", 'required maxlength=40 placeholder="例如 workbench"')}${submit("签发 Key")}</form><output id="new-key"></output>`,
-      ) +
-      section(
-        "显示时区",
-        '<form id="timezone"><label class="field">UTC 偏移（分钟）<input type="number" name="utc_offset" min="-720" max="840" step="15" value="' +
-          Number(s.utc_offset ?? 480) +
-          '" required></label>' +
-          submit("保存时区") +
-          "</form>",
-      ) +
-      section(
+        `${keyList}<form id="issue">${field("owner", "调用方标识", "text", 'required maxlength=40 placeholder="例如 workbench"')}${submit("签发 Key")}</form><output id="new-key"></output>`,
+      )}
+      ${section(
         "发送限额",
         `<form id="limits"><div class="two">${field("minute", "每分钟段数", "number", `required min=1 max=100 value=${Number(s.minute)}`)}${field("day", "24 小时段数", "number", `required min=1 max=10000 value=${Number(s.day)}`)}</div><div class="two">${field("client_minute", "每个调用方 / 分钟", "number", "required min=1 max=100 value=" + Number(s.client_minute ?? 3))}${field("client_day", "每个调用方 / 24 小时", "number", "required min=1 max=10000 value=" + Number(s.client_day ?? 30))}</div>${submit("保存限额")}</form>`,
-      ) +
-      `</div></div>`
+      )}
+      ${section(
+        "修改管理员密码",
+        `<form id="password">${field("old", "当前密码", "password", "required autocomplete=current-password")}${field("password", "新密码", "password", "required minlength=10 maxlength=128 autocomplete=new-password")}${submit("保存密码")}</form>`,
+      )}
+      ${section(
+        "配置备份",
+        `<p class="muted">备份包含 Wi-Fi 密码、云同步令牌、限额、联系人和模板，请妥善保管文件。</p><p class="hint"><a href="/api/v1/backup">下载配置备份</a></p><label class="field">选择备份文件<input type="file" id="backup-file" accept="application/json,.json"></label>${button("restore-backup", "恢复配置")}`,
+      )}
+      ${section(
+        "前端资源地址",
+        `<form id="cdn">${field("url", "HTTPS CDN 基址", "url", `required value="${esc(s.asset_base_url)}" placeholder="https://cdn.example.com/4gwifi/"`)}<div class="actions">${submit("校验并保存")}${button("reset-assets", "恢复本机界面")}</div></form>`,
+      )}
+      ${section(
+        "显示时区",
+        `<form id="timezone"><label class="field">UTC 偏移（分钟）<input type="number" name="utc_offset" min="-720" max="840" step="15" value="${Number(s.utc_offset ?? 480)}" required></label>${submit("保存时区")}</form>`,
+      )}
+      </div>`
     );
   }
   function capacity(bytes, total) {
@@ -653,13 +660,31 @@
       <span class="log-meta">${l.result ? "HTTP " + esc(l.result) + " · " : ""}${esc(l.request_id || "—")} · ${esc(date(l.created))}</span>
     </div>`).join("")}</div>`;
   }
+  const LOG_PAGE_SIZE = 10;
   function logsPage(logs) {
+    app.logs = [...logs].sort((a, b) => (b.created || 0) - (a.created || 0));
+    const pages = Math.max(1, Math.ceil(app.logs.length / LOG_PAGE_SIZE));
+    app.logPage = Math.min(Math.max(Number(app.logPage) || 0, 0), pages - 1);
+    const page = app.logPage,
+      visible = app.logs.slice(
+        page * LOG_PAGE_SIZE,
+        (page + 1) * LOG_PAGE_SIZE,
+      ),
+      pager = `<nav class="pager" aria-label="操作日志分页"><span class="pager-info">共 ${num(app.logs.length, " 条")} · 第 ${page + 1} / ${pages} 页</span>${
+        pages > 1
+          ? `<div class="pager-buttons"><button type="button" data-log-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>${Array.from(
+              { length: pages },
+              (_, i) =>
+                `<button type="button" data-log-page="${i}"${i === page ? ' aria-current="page"' : ""}>${i + 1}</button>`,
+            ).join("")}<button type="button" data-log-page="${page + 1}" ${page === pages - 1 ? "disabled" : ""}>下一页</button></div>`
+          : ""
+      }</nav>`;
     return (
       title(
         "操作日志",
         "查看管理员与业务 API 的近期操作记录。",
         button("refresh", icon("refresh") + " 刷新"),
-      ) + section("近期操作", logList(logs, "暂无操作记录"))
+      ) + section("近期操作", logList(visible, "暂无操作记录") + pager)
     );
   }
   function probeResult(r) {
@@ -745,6 +770,9 @@
           kv("待同步", num(s.cloud_pending, " 封")) +
           kv("最早待同步", s.oldest_pending_at ? date(s.oldest_pending_at) : "—") +
           kv("最近云端确认", s.last_cloud_ack_at ? date(s.last_cloud_ack_at) : "尚无回执") +
+          kv("上报基址", app.settings?.cloud_url || "尚未配置") +
+          kv("上报令牌", app.settings?.token_set ? "已设置" : "尚未设置") +
+          kv("云端历史页", app.settings?.history_url || "尚未配置") +
           (s.cloud_last_error
             ? kv("最近一次失败", s.cloud_error_description || s.cloud_last_error) +
               kv("失败时间", date(s.cloud_error_at)) +
@@ -757,7 +785,11 @@
         "网络探测",
         `<form id="probe"><div class="two">${field("host", "域名或 IP", "text", `required maxlength=120 value="${esc(app.probe?.host || "")}" placeholder="example.com"`)}${field("port", "端口", "number", `required min=1 max=65535 value=${Number(app.probe?.port || 443)}`)}</div><label class="field">探测类型<select name="tls"><option value="no" ${app.probe?.tls ? "" : "selected"}>仅 TCP</option><option value="yes" ${app.probe?.tls ? "selected" : ""}>TCP + TLS</option></select></label>${submit("开始探测")}</form>${probeResult(app.probe)}`,
       )}
-      ${section("最近失败请求", logList(failures, "暂无失败记录"))}
+      ${section(
+        "最近失败请求",
+        logList(failures.slice(0, 5), "暂无失败记录"),
+        '<a href="/logs" data-route>操作日志 →</a>',
+      )}
       </div>`
     );
   }
@@ -1116,6 +1148,18 @@
         await api("schedules/" + b.dataset.schedule, "DELETE");
         await render();
         flash("定时短信已删除。");
+        return;
+      }
+      if (b.dataset.logPage !== undefined) {
+        const next = Number(b.dataset.logPage),
+          pages = Math.max(1, Math.ceil(app.logs.length / LOG_PAGE_SIZE));
+        if (!Number.isInteger(next) || next < 0 || next >= pages || next === app.logPage)
+          return;
+        app.logPage = next;
+        if (app.page === "logs") {
+          shell("logs", logsPage(app.logs));
+          window.scrollTo(0, 0);
+        }
         return;
       }
       if (!a) return;

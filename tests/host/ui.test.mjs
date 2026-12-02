@@ -63,6 +63,13 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         status: "accepted",
       },
     ],
+    logs = Array.from({ length: 23 }, (_, i) => ({
+      request_id: "req-" + i,
+      owner: "admin",
+      operation: "操作 " + i,
+      result: 200,
+      created: 1760000000 - i * 60,
+    })),
     root = {
       dataset: { mode },
       innerHTML: "",
@@ -205,8 +212,10 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
         tls: { ok: true, ms: 45 },
       };
     }
-    else if (p.includes("admin/keys") || p.includes("diagnostics/audit"))
+    else if (p.includes("admin/keys"))
       v = [];
+    else if (p.includes("diagnostics/audit"))
+      v = logs;
     else if (p.includes("/inbox/")) v = item;
     else if (p.includes("inbox?") || p.includes("outbox?"))
       v = { items: [item], next_cursor: null };
@@ -257,6 +266,16 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     async go(route) {
       setPath("/" + route);
       callbacks.popstate();
+      await new Promise((r) => setImmediate(r));
+    },
+    async clickButton(dataset) {
+      const button = { dataset, disabled: false };
+      await callbacks.click({
+        button: 0,
+        target: {
+          closest: (selector) => (selector === "button" ? button : null),
+        },
+      });
       await new Promise((r) => setImmediate(r));
     },
     async clickRoute(path) {
@@ -420,10 +439,14 @@ test("diagnostics shows a retained slot, physical capacity and the cloud failure
   for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "中国电信（46011）", "SIM 号码", "+8613800138000", "CPU 占用", "应用占用"])
     assert.ok(ui.root.innerHTML.includes(label), label);
 });
-test("operation logs are a separate page below system settings", async () => {
+test("navigation orders primary pages before device pages", async () => {
   const ui = mount();
   await new Promise((r) => setImmediate(r));
-  assert.match(ui.root.innerHTML, /系统设置[\s\S]*操作日志[\s\S]*设备信息/);
+  const nav = ui.root.innerHTML.match(/<nav[^>]*>[\s\S]*?<\/nav>/)[0];
+  assert.match(
+    nav,
+    /设备概览[\s\S]*写短信[\s\S]*收件箱[\s\S]*发件箱[\s\S]*定时短信[\s\S]*联系人与模板[\s\S]*设备信息[\s\S]*系统设置[\s\S]*操作日志/,
+  );
   await ui.go("logs");
   assert.match(ui.root.innerHTML, /<h1>操作日志<\/h1>/);
   assert.match(ui.root.innerHTML, /近期操作/);
@@ -432,6 +455,23 @@ test("operation logs are a separate page below system settings", async () => {
   assert.match(ui.root.innerHTML, /<h1>设备信息<\/h1>/);
   assert.doesNotMatch(ui.root.innerHTML, /暂无操作记录/);
   assert.match(ui.root.innerHTML, /最近失败请求/);
+});
+test("operation logs paginate ten entries per page", async () => {
+  const ui = mount({ path: "/logs" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /第 1 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /操作 0/);
+  assert.match(ui.root.innerHTML, /操作 9/);
+  assert.doesNotMatch(ui.root.innerHTML, /操作 10/);
+  await ui.clickButton({ logPage: "1" });
+  assert.match(ui.root.innerHTML, /第 2 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /操作 10/);
+  assert.doesNotMatch(ui.root.innerHTML, /操作 0/);
+  assert.match(ui.root.innerHTML, /aria-current="page">2/);
+  await ui.clickButton({ logPage: "2" });
+  assert.match(ui.root.innerHTML, /第 3 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /操作 22/);
+  assert.match(ui.root.innerHTML, /data-log-page="3" disabled>下一页/);
 });
 test("cloud history works without a board, and presents no send controls", async () => {
   const ui = mount({ mode: "history" });

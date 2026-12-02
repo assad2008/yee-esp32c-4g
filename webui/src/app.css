@@ -138,13 +138,21 @@ button:disabled { cursor: wait; opacity: .6; }
 .metric header { display: flex; gap: 9px; align-items: center; color: var(--muted); font-weight: 600; }
 .metric header .icon { box-sizing: content-box; padding: 7px; border-radius: 7px; background: var(--blue-light); color: var(--blue); }
 .metric strong { display: block; font-size: 32px; line-height: 1.2; font-variant-numeric: tabular-nums; margin-top: 9px; }
-.overview-grid, .cols, .diag-grid {
+.overview-grid, .cols {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
   align-items: start;
 }
-.diag-grid { gap: 0 18px; }
+.settings-grid, .diag-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+.settings-grid > .panel, .diag-grid > .panel { margin-bottom: 0; }
+.diag-grid > .panel { display: flex; flex-direction: column; }
+.diag-grid > .panel > .empty { flex: 1; align-content: center; }
 .panel { padding: 19px 22px; margin-bottom: 16px; min-width: 0; }
 .panelhead { margin-bottom: 12px; }
 .panelhead h2, .panel h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
@@ -238,6 +246,33 @@ button:disabled { cursor: wait; opacity: .6; }
 .log-reason { margin: 0; color: #9f3440; overflow-wrap: anywhere; }
 .log-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .more { display: block; margin: 11px auto; }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.pager-info { font-variant-numeric: tabular-nums; }
+.pager-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.pager-buttons button {
+  min-width: 36px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.pager-buttons button[aria-current="page"] {
+  color: white;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.pager-buttons button[aria-current="page"]:hover { background: #193c90; border-color: #193c90; }
 
 .field { display: block; font-weight: 650; margin: 0 0 14px; }
 .field input, .field textarea, .field select {
@@ -285,7 +320,8 @@ dialog .actions { justify-content: flex-end; }
   .message-columns, .message-table .msg { grid-template-columns: minmax(119px, .8fr) minmax(0, 1.35fr) auto minmax(123px, .8fr); gap: 9px; }
 }
 @media (max-width: 850px) {
-  .overview-grid, .cols, .diag-grid, .compose-grid { grid-template-columns: 1fr; gap: 0; }
+  .overview-grid, .cols, .compose-grid { grid-template-columns: 1fr; gap: 0; }
+  .settings-grid, .diag-grid { grid-template-columns: 1fr; gap: 12px; }
   .mailbox.has-detail { display: block; }
   .mailbox.has-detail .mailbox-list { display: none; }
 }
