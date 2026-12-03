@@ -11,7 +11,7 @@
 
 在根目录运行 `node webui/build.mjs --pin`。将 `webui/dist/` 的内容原样发布到 Cloudflare Pages 或 HTTPS 静态主机。分发目录包括 `releases/`、`manifest.json` 和 `_headers`。固件和 Worker 各自使用同次生成的清单。保留已有设备正在使用的旧版本文件，避免 CDN 二次压缩改写 JS/CSS 的解压后字节。
 
-登录设备后打开 `/basic?box=settings`。在“资源地址”填入以斜杠结尾的 HTTPS 基址，点击“校验并保存”。浏览器匿名下载两个文件并核对 SHA-384，成功后重新打开设备首页。局域网 HTTP 首页直接加载固件内置的管理界面。HTTPS 首页也可从固件加载，配置 CDN 后则使用已校验的 CDN 资源。串口配网后可在 `/basic` 打开轻量管理页。云端历史的资源基址在 Worker 中独立配置。
+登录设备后打开「系统设置 → 前端资源地址」。在“HTTPS CDN 基址”填入以斜杠结尾的地址，点击“校验并保存”。浏览器匿名下载两个文件并核对 SHA-384，成功后重新打开设备首页。局域网 HTTP 首页直接加载固件内置的管理界面。HTTPS 首页也可从固件加载，配置 CDN 后则使用已校验的 CDN 资源。串口配网后仍通过完整管理界面管理；`/setup` 仅用于设备热点配网。云端历史的资源基址在 Worker 中独立配置。
 
 ## Worker 和 D1
 
@@ -46,7 +46,7 @@ python tools/provision.py --port COM8 cloud
 
 ## 实时管理和业务 API
 
-穿透或反向代理可以将整个站点转发到 `http://设备IP:80`，连接器能路由到板卡即可。保留请求路径、方法、请求头和 Cookie。对于 `/basic` 表单，建议保留外部 `Host`。如果代理需要改写 `Host`，同时转发浏览器的 `Sec-Fetch-Site`，或由代理设置 `X-Forwarded-Host` 为外部主机名及端口。
+穿透或反向代理可以将整个站点转发到 `http://设备IP:80`，连接器能路由到板卡即可。完整界面通过同源 Cookie 和 JSON API 工作，请保留请求路径、方法、请求头、Cookie 与 Origin。代理需要改写 `Host` 时，同时转发浏览器的 `Sec-Fetch-Site`，或由代理设置 `X-Forwarded-Host` 为外部主机名及端口。
 
 将公网入口配置为 HTTPS，并在开启公网访问前通过局域网修改设备的初始管理员密码。代理到板卡的 HTTP 链路应在受信任的网络内。
 

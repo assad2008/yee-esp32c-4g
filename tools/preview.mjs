@@ -96,7 +96,7 @@ export function previewServer() {
       res.end(JSON.stringify(v));
     };
     try {
-      if (m === "GET" && (pagePath.test(p) || p === "/basic")) {
+      if (m === "GET" && pagePath.test(p)) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(page);
         return;

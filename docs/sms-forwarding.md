@@ -633,15 +633,15 @@ mailbox_enqueue("forward", delivery_id, body, &reply);
 - 操作：立即重试、复制投递 ID、打开发件箱任务（短信动作）。
 - 不显示请求正文、签名密钥、完整 URL 查询串。
 
-### 9.5 基础页
+### 9.5 完整管理界面
 
-`/basic` 只增加只读摘要：
+完整管理界面只增加只读摘要：
 
 ```text
 自动转发：已启用 2 条 · 待投递 1 · 最近成功 10:05
 ```
 
-不在基础页提供规则编辑，避免离线页面承担复杂的表单和密钥管理。
+规则的编辑、密钥和重试操作也放在完整界面；热点配网页 `/setup` 不承担转发管理。
 
 ## 10. 代码落点
 
@@ -651,7 +651,7 @@ mailbox_enqueue("forward", delivery_id, body, &reply);
 | `firmware/components/forward/`（新组件） | 规则读写与校验、匹配、任务生成、投递任务、重试、状态统计 |
 | `firmware/components/storage/records.c`、`include/records.h` | 新增 `GW_FWD = 8`；`apply()` 当前限制 `kind > 7`，需同步改为 8；增加 24 KiB 预算；`mailbox_collect()` 清理已结束任务 |
 | `firmware/components/web/gateway_web.c` | 注册转发 API；收件箱删除成功后取消未开始任务；审计只记录路径和状态；`failure_operation()` 增加 `/forward` 分组 |
-| `firmware/components/web/basic.c` | 基础页增加只读摘要 |
+| `webui/src/app.js` | 完整管理界面增加转发摘要和规则入口 |
 | `webui/src/app.js`、`webui/src/app.css` | 新增导航、列表页、表单、投递记录；复用现有 `log`、`panel`、`two`、`tag`、`empty` 样式 |
 | `firmware/main/app_main.c` | 在 `gw_modem_probe_start()` 之前调用 `forward_start()`，先注册回调再启动模组 |
 | `firmware/components/cloud_sync/` | 复用 `esp_http_client`、`crt_bundle_attach`；增加出站 TLS 串行锁；蜂窝 Webhook 需扩展 `cellular_https.c` |

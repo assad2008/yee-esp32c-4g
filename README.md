@@ -62,7 +62,7 @@ python tools/provision.py --port COM8 wifi
 | 遇到的问题 | 检查方法 |
 | --- | --- |
 | Wi-Fi 已连接，网页打不开 | 电脑或手机切到设备所在网络，直接访问 USB 工具显示的 IPv4 地址。检查路由器的客户端隔离设置，确认终端能访问该地址。 |
-| 完整管理页加载失败 | 访问设备同源的 `/basic`，可继续收发短信、查询结果和更改配置。 |
+| 完整管理页加载失败 | 先确认设备同源 `/` 可访问并清除浏览器缓存；若配置了 CDN，检查“系统设置 → 前端资源地址”和资源完整性，必要时通过串口重新配网或重新烧录固件。 |
 | 本地可用，经反向代理提交表单返回 403 | 核对代理是否保留外部 `Host`。需要改写 `Host` 时，按[部署指南](docs/deployment.md#实时管理和业务-api)转发 `Sec-Fetch-Site` 或设置 `X-Forwarded-Host`。 |
 | 串口升级提示启动槽不匹配 | 设备当前从 `ota_1` 启动，而升级包只写 `ota_0`。先核对板端固件和启动记录，不要直接擦除。 |
 
@@ -119,7 +119,7 @@ Invoke-RestMethod -Uri "$env:SMS_BASE_URL/api/v1/outbox/$($job.id)" -Headers @{ 
 | [`mailbox`](firmware/components/mailbox)、[`storage`](firmware/components/storage) | 幂等发件、SIM 指纹绑定、预提交落盘、状态恢复、来信组装、容量管理与审计 |
 | [`scheduler`](firmware/components/scheduler) | 定时短信、每日/每周重复、重试配置和执行记录 |
 | [`library`](firmware/components/library) | 联系人和短信模板的本地持久化与校验 |
-| [`web`](firmware/components/web)、[`webui`](webui) | 板载配网页、`/basic` 轻量页和管理界面、管理员认证、机器 Key、静态资源构建 |
+| [`web`](firmware/components/web)、[`webui`](webui) | 板载配网页、完整管理界面、管理员认证、机器 Key、静态资源构建 |
 | [`cloud_sync`](firmware/components/cloud_sync)、[`cloud`](cloud)、[`deploy`](deploy) | HTTPS 补传、同步回执、D1 迁移、Access 身份校验、历史查询和穿透配置示例 |
 | [`tools`](tools)、[`tests/host`](tests/host) | USB 配置、证书生成、升级与构建检查、模拟设备和回归测试 |
 

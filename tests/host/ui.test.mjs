@@ -419,6 +419,7 @@ test("board views use real route shapes and render message bodies as text", asyn
   assert.match(ui.root.innerHTML, /&lt;img/);
   assert.match(ui.root.innerHTML, /href="\/inbox"/);
   assert.doesNotMatch(ui.root.innerHTML, /href="#/);
+  assert.doesNotMatch(ui.root.innerHTML, /href="\/basic"|基础管理/);
   await ui.clickRoute("/settings");
   assert.deepEqual(ui.entries.at(-1), ["push", "/settings"]);
   assert.match(ui.root.innerHTML, /校验并保存/);
@@ -471,6 +472,7 @@ test("logged-out devices show the fixed administrator login form", async () => {
     assert.match(ui.root.innerHTML, /管理员登录/);
     assert.match(ui.root.innerHTML, /name="username"[^>]*value=admin readonly/);
     assert.doesNotMatch(ui.root.innerHTML, /认领码|minlength=10/);
+    assert.doesNotMatch(ui.root.innerHTML, /href="\/basic"|本机基础管理/);
     assert.deepEqual(ui.reads, ["/api/v1/session"]);
   }
 });

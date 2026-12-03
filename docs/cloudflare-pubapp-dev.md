@@ -167,7 +167,7 @@ python tools/provision.py --port COM8 cloud
 Remove-Item Env:GW_DEVICE_TOKEN
 ```
 
-工具输出 `OK` 表示配置已写入。`GW_INGEST_URL` 只填写协议和主机名；多写末尾的 `/` 或 `/device/v1/inbox` 会被固件拒绝。设备系统设置中的前端资源基址填 `https://sms-assets.pubapp.dev/`，点击“校验并保存”。`Cloudflare 同步` 中也可直接填写上报基址、设备 ID、令牌和历史页地址，令牌留空表示保持原值。可从设备局域网 HTTPS 地址的 `/basic?box=settings` 或完整管理界面的「系统设置」进入。
+工具输出 `OK` 表示配置已写入。`GW_INGEST_URL` 只填写协议和主机名；多写末尾的 `/` 或 `/device/v1/inbox` 会被固件拒绝。设备系统设置中的前端资源基址填 `https://sms-assets.pubapp.dev/`，点击“校验并保存”。`Cloudflare 同步` 中也可直接填写上报基址、设备 ID、令牌和历史页地址，令牌留空表示保持原值。可从完整管理界面的「系统设置」进入。
 
 给设备 SIM 发送带唯一编号的一条测试短信。先看本机收件箱，再看 `sms-history.pubapp.dev`，核对正文和归档状态。板卡关机后，刷新历史页应仍能查看该条消息。
 

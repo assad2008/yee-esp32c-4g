@@ -1,4 +1,5 @@
 #include "gateway_web.h"
+#include "auth.h"
 #include "basic.h"
 #include "cloud_client.h"
 #include "config_store.h"
@@ -202,7 +203,7 @@ static esp_err_t desktop_page(httpd_req_t *r)
            "content='width=device-width,initial-scale=1'><title>短信网关</title>"
            "<link rel=stylesheet href='/ui/app.css'><script defer src='/ui/app.js'></script></head>"
            "<body><div id=app><main class=main><h1>短信网关</h1>"
-           "<p><a href='/basic'>打开本机基础管理</a></p></main></div></body></html>");
+           "<p>正在载入完整管理界面…</p></main></div></body></html>");
 }
 static esp_err_t full(httpd_req_t *r)
 {
@@ -225,7 +226,7 @@ static esp_err_t full(httpd_req_t *r)
         "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport "
         "content='width=device-width,initial-scale=1'>"
         "<title>短信网关</title><link rel=stylesheet href='%s%s' crossorigin=anonymous integrity='%s'>"
-        "<div id=app><h1>短信网关</h1><a href='/basic'>打开本机基础管理</a></div>"
+        "<div id=app><h1>短信网关</h1><p>正在载入完整管理界面…</p></div>"
         "<script defer src='%s%s' crossorigin=anonymous integrity='%s'></script></html>",
         asset, GW_UI_CSS_PATH, GW_UI_CSS_SRI, asset, GW_UI_JS_PATH, GW_UI_JS_SRI);
     httpd_resp_set_type(r, "text/html; charset=utf-8");
@@ -1015,7 +1016,7 @@ static esp_err_t verify_assets(httpd_req_t *r)
         "system-ui;background:#edf2eb;color:#214233;padding:6vw}main{max-width:560px;margin:8vh "
         "auto;background:white;padding:24px;border-radius:16px}a{color:#256744}</style>"
         "<main><h1>校验前端资源</h1><p id=state role=status>正在核对脚本和样式的完整性…</p><p><a "
-        "href='/'>打开管理首页</a>　<a href='/basic?box=settings'>返回本机设置</a></p></main>"
+        "href='/'>打开管理首页</a></p></main>"
         "<script nonce='%s'>(async()=>{const s=document.querySelector('#state');try{for(const "
         "[path,hash] of [['%s','%s'],['%s','%s']]){"
         "const r=await "
@@ -1106,7 +1107,7 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
         return json_response(r, 404, NULL);
     memcpy(path, r->uri, n);
     path[n] = 0;
-    bool form = !strcmp(path, "/basic/action") && r->method == HTTP_POST;
+    bool form = ap && !strcmp(path, "/setup/action") && r->method == HTTP_POST;
     if (r->method == HTTP_GET) {
         if (!ap && !strcmp(path, "/ui/app.css"))
             return desktop_asset(r, "text/css; charset=utf-8", gw_desktop_css);
@@ -1115,11 +1116,16 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
         if (!ap && !strcmp(path, "/assets/check"))
             return verify_assets(r);
         if (!strcmp(path, "/"))
-            return ap ? basic_page(r, true, NULL) : full(r);
+            return ap ? basic_page(r, NULL) : full(r);
         if (!ap && desktop_path(path))
             return full(r);
-        if (!strcmp(path, "/setup") || (!ap && !strcmp(path, "/basic")))
-            return basic_page(r, ap, NULL);
+        if (!strcmp(path, "/setup") && ap)
+            return basic_page(r, NULL);
+        if (!strcmp(path, "/setup") || !strcmp(path, "/basic")) {
+            httpd_resp_set_status(r, "302 Found");
+            httpd_resp_set_hdr(r, "Location", "/");
+            return httpd_resp_sendstr(r, "");
+        }
     }
     if (!form && (strncmp(path, base, 7) || path[7] != '/'))
         return json_response(r, 404, NULL);
@@ -1165,34 +1171,8 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
     if (form) {
         if (code >= 400) audit_failure(r, p, code, strval(out, "code"));
         if (code < 300) {
-            if (!strcmp(p, "/sms/preview")) {
-                const char *csrf = auth_session(r);
-                esp_err_t e = basic_confirm(r, in, out, csrf);
-                cJSON_Delete(in);
-                cJSON_Delete(out);
-                return e;
-            }
-            if (!strcmp(p, "/admin/keys") && *strval(out, "token")) {
-                char once[160];
-                snprintf(once, sizeof(once), "业务 Key 仅显示一次，请复制保存：%s",
-                         strval(out, "token"));
-                cJSON_Delete(in);
-                cJSON_Delete(out);
-                return basic_page(r, false, once);
-            }
-            static char loc[130];
-            const char *dest = ap ? "/setup" : "/basic";
-            if (!strcmp(p, "/admin/assets/test")) {
-                snprintf(loc, sizeof(loc), "/assets/check?test=%s", test_id);
-                dest = loc;
-            } else if (!strcmp(p, "/outbox") && out) {
-                snprintf(loc, sizeof(loc), "/basic?box=outbox&id=%s", strval(out, "id"));
-                dest = loc;
-            } else if ((!strcmp(p, "/admin/settings") && cJSON_HasObjectItem(in, "allow_cellular_sync")) ||
-                       !strcmp(p, "/setup/wifi") || !strcmp(p, "/settings/wifi/test"))
-                dest = ap ? "/setup?trial=1" : "/basic?box=settings";
             httpd_resp_set_status(r, "303 See Other");
-            httpd_resp_set_hdr(r, "Location", dest);
+            httpd_resp_set_hdr(r, "Location", "/setup?trial=1");
             cJSON_Delete(in);
             cJSON_Delete(out);
             return httpd_resp_sendstr(r, "");
@@ -1203,7 +1183,7 @@ static esp_err_t dispatch(httpd_req_t *r, bool ap, bool http, char *body)
         httpd_resp_set_status(r, reason(code));
         cJSON_Delete(in);
         cJSON_Delete(out);
-        return basic_page(r, ap, notice);
+        return basic_page(r, notice);
     }
     cJSON_Delete(in);
     return json_response(r, code, out);

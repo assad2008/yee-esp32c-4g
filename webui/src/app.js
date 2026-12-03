@@ -290,7 +290,7 @@
     app.page = "login";
     app.mailbox = "";
     app.ticket++;
-    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>管理员登录</h1><p>登录以管理本机短信与网络。</p><form id="login">${field("username", "用户名", "text", "value=admin readonly autocomplete=username")}${field("password", "管理员密码", "password", "required maxlength=128 autocomplete=current-password")}${submit("登录")}</form><p><a href="/basic">本机基础管理</a></p></section></div>`;
+    root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<h1>管理员登录</h1><p>登录以管理本机短信与网络。</p><form id="login">${field("username", "用户名", "text", "value=admin readonly autocomplete=username")}${field("password", "管理员密码", "password", "required maxlength=128 autocomplete=current-password")}${submit("登录")}</form></section></div>`;
   }
   function shell(page, body) {
     const link = ([route, glyph]) =>
@@ -304,7 +304,7 @@
       : "";
     root.innerHTML = `<div class="shell">
       <aside class="rail">${brand}<nav aria-label="主导航">${navigation}</nav>
-      <div class="foot">${historyOnly ? "" : `<a href="/basic">基础管理 ↗</a>${button("logout", icon("logout") + " 退出登录", "ghost")}`}</div></aside>
+      <div class="foot">${historyOnly ? "" : button("logout", icon("logout") + " 退出登录", "ghost")}</div></aside>
       <div class="stage"><header class="top"><span>${labels[page]}</span><div class="top-device">${connection}<strong>${esc(device)}</strong></div></header>
       <main class="main" id="content">${body}</main></div></div>`;
   }
@@ -1375,7 +1375,7 @@
       app.csrf = s.csrf;
       await render();
     } catch (err) {
-      root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<p>${esc(err.message)}</p><a href="/basic">打开本机基础管理</a></section></div>`;
+      root.innerHTML = `<div class="authwrap"><section class="auth">${brand}<p>${esc(err.message)}</p></section></div>`;
     }
   }
   window.addEventListener("popstate", onNavigation);
