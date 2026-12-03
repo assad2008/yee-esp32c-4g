@@ -95,6 +95,7 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/", me
         text: "第" + String(i).padStart(2, "0") + "条分页",
         excerpt: "第" + String(i).padStart(2, "0") + "条分页",
         status: "submitted",
+        delivery_status: ["delivered", "unconfirmed", "failed"][i % 3],
         parts_total: 1,
         parts_received: 1,
         read: i % 2 === 1,
@@ -455,6 +456,14 @@ test("message detail opens from a direct path and an old bookmark", async () => 
     assert.match(ui.root.innerHTML, /class="mailbox has-detail"/);
   }
 });
+test("opening an unread inbox message marks it read", async () => {
+  const ui = mount();
+  await new Promise((r) => setImmediate(r));
+  await ui.go("inbox/" + "1".repeat(32));
+  assert.match(ui.root.innerHTML, /标为未读/);
+  assert.doesNotMatch(ui.root.innerHTML, /标为已读/);
+  assert.doesNotMatch(ui.root.innerHTML, /class="msg is-unread"/);
+});
 test("logged-out devices show the fixed administrator login form", async () => {
   for (const claimed of [false, true]) {
     const ui = mount({ authenticated: false, claimed });
@@ -514,6 +523,13 @@ test("operation logs paginate ten entries per page", async () => {
   assert.match(ui.root.innerHTML, /操作 22/);
   assert.match(ui.root.innerHTML, /data-log-page="3" disabled>下一页/);
 });
+test("outbox list distinguishes delivery and submission states", async () => {
+  const ui = mount({ path: "/outbox", messages: 3 });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /已送达/);
+  assert.match(ui.root.innerHTML, /已提交运营商/);
+  assert.match(ui.root.innerHTML, /送达失败/);
+});
 test("inbox and outbox paginate ten messages per page", async () => {
   const ui = mount({ path: "/inbox", messages: 23 });
   await new Promise((r) => setImmediate(r));
@@ -544,5 +560,5 @@ test("cloud history works without a board, and presents no send controls", async
   await ui.go("inbox/" + "1".repeat(32));
   assert.ok(ui.reads.every((p) => p.startsWith("/api/v1/inbox")));
   assert.ok(!ui.root.innerHTML.includes("回复短信"));
-  assert.match(ui.root.innerHTML, /标为已读/);
+  assert.match(ui.root.innerHTML, /标为未读/);
 });

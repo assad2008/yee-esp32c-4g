@@ -154,7 +154,7 @@ export function previewServer() {
           storage_total_bytes: 655360, storage_free_bytes: 548864,
           inbox_complete_bytes: inbox.length * 540, inbox_budget: 131072,
           fragment_bytes: 0, fragment_budget: 24576, outbox_budget: 98304,
-          record_slots_free: 200 - inbox.length - jobs.length,
+          record_slots_free: 240 - inbox.length - jobs.length,
           signal: 23,
           model: "ML307A",
           cell_operator: "46011",

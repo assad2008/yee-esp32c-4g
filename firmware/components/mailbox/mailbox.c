@@ -438,7 +438,7 @@ void mailbox_collect(bool local_only)
                 record_drop(i);
             cJSON_Delete(r);
         }
-    if (oldest >= 0 && (total >= 100 || record_bytes(GW_IN) > 102 * 1024))
+    if (oldest >= 0 && (total >= GW_INBOX_RETAIN_COUNT || record_bytes(GW_IN) > GW_INBOX_RETAIN_BYTES))
         record_drop(oldest);
 }
 bool mailbox_receive(const char *hex, const char *source, const char **failure)

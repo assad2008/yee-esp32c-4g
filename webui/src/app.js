@@ -25,6 +25,7 @@
     timer: 0,
   };
   const MAILBOX_PAGE_SIZE = 10;
+  const pendingRead = new Set();
   const paths = {
     home: "M3 10l9-7 9 7 M5 9v11h5v-6h4v6h5V9",
     inbox: "M3 13l3-8h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
@@ -156,6 +157,24 @@
     ({ delivered: "已送达", partial: "部分送达", failed: "送达失败", delivery_failed: "送达失败", unconfirmed: "等待运营商回执" })[s] ||
     s ||
     "未确认";
+  const deliveryStates = {
+    delivered: ["已送达", "good"],
+    partial: ["部分送达", "wait"],
+    failed: ["送达失败", "bad"],
+    delivery_failed: ["送达失败", "bad"],
+  };
+  function outboxState(r) {
+    const delivery = deliveryStates[r.delivery_status];
+    if (delivery) return delivery;
+    return [
+      word(r.status),
+      ["failed", "partial", "unknown"].includes(r.status)
+        ? "bad"
+        : r.status === "queued"
+          ? "wait"
+          : "",
+    ];
+  }
   const tag = (s, cls = "") =>
     `<span class="tag ${cls}"><i class="dot"></i>${esc(s)}</span>`;
   const num = (n, unit = "") => `${Number(n || 0).toLocaleString()}${unit}`;
@@ -294,13 +313,13 @@
       return empty(box === "inbox" ? "暂无符合条件的来信" : "暂无发件任务");
     const inbox = box === "inbox";
     const body = list.map((r) => {
-      const state = inbox ? (r.read ? "已读" : "未读") : word(r.status);
+      const [state, stateClass] = inbox
+        ? [r.read ? "已读" : "未读", r.read ? "" : "unread"]
+        : outboxState(r);
       const summary = esc(r.excerpt || "（空正文）");
       const number = esc(inbox ? r.sender : r.to);
       const when = r.created || r.carrier_at || r.received_at;
-      const status = tag(state, inbox
-        ? (r.read ? "" : "unread")
-        : ["failed", "partial", "unknown"].includes(r.status) ? "bad" : r.status === "queued" ? "wait" : "");
+      const status = tag(state, stateClass);
       return `<button type="button" class="msg${inbox && !r.read ? " is-unread" : ""}" data-open="${box}/${esc(r.id)}"${selected === r.id ? ' aria-current="true"' : ""}>
         <span class="msg-contact"><span class="avatar">${icon(inbox ? "mail" : "outbox")}</span><strong>${number}</strong></span>
         <span class="msg-summary">${summary}</span><span class="msg-state">${status}</span>
@@ -367,6 +386,23 @@
       </section>${selected ? `<section class="mailbox-detail" aria-label="短信详情">${detail(box, selected)}</section>` : ""}</div>`
     );
   }
+  async function autoRead(r) {
+    if (!r || r.read || pendingRead.has(r.id)) return;
+    pendingRead.add(r.id);
+    try {
+      const result = await api("inbox/" + encodeURIComponent(r.id), "PATCH", {
+        read: true,
+        base_state_version: Number(r.state_version) || 0,
+      });
+      r.read = true;
+      if (result && Number.isFinite(Number(result.state_version)))
+        r.state_version = Number(result.state_version);
+    } catch {
+      // Keep the message unread if the read state could not be persisted.
+    } finally {
+      pendingRead.delete(r.id);
+    }
+  }
   async function loadPage(box, page = 0) {
     const current = Math.max(Number(page) || 0, 0),
       query = new URLSearchParams({
@@ -393,6 +429,9 @@
   function detail(box, r) {
     const inbox = box === "inbox",
       number = inbox ? r.sender : r.to;
+    const [state, stateClass] = inbox
+      ? [r.read ? "已读" : "未读", r.read ? "" : "unread"]
+      : outboxState(r);
     const reply =
       inbox && !historyOnly && /^(\+[1-9]\d{2,14}|1\d{10})$/.test(number);
     const carrierTime = r.carrier_at || (r.time_source === "modem" ? r.received_at : null);
@@ -400,7 +439,7 @@
     app.detail = r;
     return (
       `<a class="back" href="/${box}" data-route>← 返回${labels[box]}</a>` +
-      `<article class="panel detail-panel">${heading(number, inbox ? tag(r.read ? "已读" : "未读", r.read ? "" : "unread") : tag(word(r.status)))}<p class="detail-date">${esc(date(deviceTime || carrierTime))}</p><div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
+      `<article class="panel detail-panel">${heading(number, tag(state, stateClass))}<p class="detail-date">${esc(date(deviceTime || carrierTime))}</p><div class="bodytext">${esc(r.text)}</div>${r.raw_pdu ? kv("原始 PDU", r.raw_pdu) : ""}
  ${
    inbox
      ? kv("运营商短信时间", carrierTime ? date(carrierTime) : "无有效记录") +
@@ -851,6 +890,8 @@
         const preferred = app.mailbox === page ? app.mailboxPage : 0;
         if ((!id || app.mailbox !== page) && !(await loadPage(page, preferred))) return;
         const selected = id ? await api(page + "/" + encodeURIComponent(id)) : null;
+        if (version !== app.ticket) return;
+        if (selected && page === "inbox") await autoRead(selected);
         if (version !== app.ticket) return;
         if (selected) app.items = app.items.map((item) => item.id === selected.id
           ? { ...item, status: selected.status, read: selected.read }

@@ -2,12 +2,15 @@
 #include "journal_frame.h"
 #include <stdbool.h>
 
-#define GW_RECORD_SLOTS 200
+#define GW_RECORD_SLOTS 240
 #define GW_INBOX_BUDGET (128u * 1024)
 #define GW_FRAGMENT_BUDGET (24u * 1024)
 #define GW_OUTBOX_BUDGET (96u * 1024)
 #define GW_SCHEDULE_BUDGET (20u * 1024)
 #define GW_RUN_BUDGET (28u * 1024)
+// Prune before the byte budget is exhausted so an incoming message still has room.
+#define GW_INBOX_RETAIN_COUNT 150
+#define GW_INBOX_RETAIN_BYTES (112u * 1024)
 
 // Readiness promises headroom for the next incoming frame. Existing messages
 // and smaller frames can still be written when the conservative threshold is crossed.
