@@ -257,8 +257,12 @@ button:disabled { cursor: wait; opacity: .6; }
   color: var(--muted);
   font-size: 13px;
 }
+.mailbox-list .pager {
+  margin-top: 0;
+  padding: 12px 16px;
+}
 .pager-info { font-variant-numeric: tabular-nums; }
-.pager-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.pager-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .pager-gap { min-width: 18px; text-align: center; align-self: center; }
 .pager-buttons button {
   min-width: 36px;
@@ -266,6 +270,11 @@ button:disabled { cursor: wait; opacity: .6; }
   padding: 4px 10px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+.pager-buttons button:disabled {
+  cursor: not-allowed;
+  background: var(--paper);
+  border-color: var(--line);
 }
 .pager-buttons button[aria-current="page"] {
   color: white;
@@ -352,7 +361,7 @@ dialog .actions { justify-content: flex-end; }
   .mailbox-list { padding: 0; }
   .message-columns { display: none; }
   .message-table .msg { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "contact state" "summary state" "time time"; }
-  .mailbox-list .msg, .filters { padding-inline: 12px; }
+  .mailbox-list .msg, .filters, .mailbox-list .pager { padding-inline: 12px; }
   .two { grid-template-columns: 1fr; gap: 0; }
   .field input, .field textarea { font-size: 16px; }
   .auth { padding: 23px; }
