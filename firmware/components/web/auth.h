@@ -8,6 +8,8 @@ void auth_logout(httpd_req_t *r);
 const char *auth_session(httpd_req_t *r);
 const char *auth_machine(httpd_req_t *r);
 cJSON *auth_keys(void);
+cJSON *auth_keys_backup(void);
+bool auth_keys_restore(const cJSON *keys);
 cJSON *auth_issue(const char *owner);
 bool auth_revoke(const char *id);
 bool auth_throttled(void);

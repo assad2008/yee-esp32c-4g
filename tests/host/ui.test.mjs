@@ -129,7 +129,7 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/", me
         storage_total_bytes: 655360, storage_free_bytes: 4096, cloud_status: "retrying",
         cloud_last_error: "token_rejected", cloud_last_http: 401, cloud_error_description: "上报令牌无效",
         signal: 23,
-        signal_history: [20, 23],
+        signal_history: [10, 11, 12, 13, 14, 15, 16, 17],
         unread: 1,
         cell_operator: "46011", cell_act: 7, cell_reg: 1, cell_attached: 1,
         cell_number: "+8613800138000",
@@ -355,6 +355,17 @@ test("cloudflare sync and tunnel settings are editable in administrator settings
   assert.match(ui.root.innerHTML, /value="https:\/\/admin-new.test"/);
   assert.match(ui.root.innerHTML, /value="https:\/\/api-new.test"/);
 });
+test("timezone setting edits signed hour offsets", async () => {
+  const ui = mount({ path: "/settings" });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /UTC 偏移（小时）/);
+  assert.match(ui.root.innerHTML, /name="utc_hours"[^>]*value="8"/);
+  assert.match(ui.root.innerHTML, /备份包含[^<]*业务 API Key/);
+  await ui.saveForm("timezone", { utc_hours: "5.5" });
+  assert.deepEqual(ui.patches.at(-1), { utc_offset: 330 });
+  await ui.go("settings");
+  assert.match(ui.root.innerHTML, /name="utc_hours"[^>]*value="5.5"/);
+});
 test("scheduled SMS page creates tasks and shows execution records", async () => {
   const ui = mount({ path: "/scheduled" });
   await new Promise((r) => setImmediate(r));
@@ -460,6 +471,8 @@ test("diagnostics shows a retained slot, physical capacity and the cloud failure
   await ui.go("diagnostics");
   for (const label of ["模组读槽失败", "4.0 / 640.0 KiB", "上报令牌无效", "401", "LTE（4G）", "已注册（本地）", "中国电信（46011）", "SIM 号码", "+8613800138000", "CPU 占用", "应用占用"])
     assert.ok(ui.root.innerHTML.includes(label), label);
+  assert.match(ui.root.innerHTML, /CSQ 12 → CSQ 13 → CSQ 14 → CSQ 15 → CSQ 16 → CSQ 17/);
+  assert.doesNotMatch(ui.root.innerHTML, /CSQ 10/);
 });
 test("home overview shows CPU temperature below CPU load", async () => {
   const ui = mount();

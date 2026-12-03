@@ -16,7 +16,7 @@ int main(void)
     CHECK(gw_phone("13800001001", phone) && !strcmp(phone, "+8613800001001"));
     CHECK(!gw_phone("123abc", phone));
     CHECK(!gw_encode("+12025550123", "hello", 1, &out) && out.count == 1 && out.gsm);
-    CHECK(!strcmp(out.hex[0], "0001000B912120550521F3000005E8329BFD06"));
+    CHECK(!strcmp(out.hex[0], "0021000B912120550521F3000005E8329BFD06"));
     CHECK(out.tpdu[0] == strlen(out.hex[0]) / 2 - 1);
     for (int i = 0; i < 71; i++)
         memcpy(body + 3 * i, "\xe4\xb8\xad", 3);
@@ -29,6 +29,7 @@ int main(void)
     memset(body + 152, '^', 5);
     body[157] = 0;
     CHECK(!gw_encode(phone, body, 9, &out) && out.count == 2 && out.gsm);
+    CHECK(!strncmp(out.hex[0], "0061", 4));
     CHECK(!strcmp(gw_encode(phone, "\xf0\x9f\x98\x80", 1, &out), "UNSUPPORTED_CHARACTER"));
     CHECK(!strcmp(gw_encode(phone, "\xe0\x80\x80", 1, &out), "UNSUPPORTED_CHARACTER"));
     CHECK(gw_decode("00000B912120550521F300006211031200000005E8329BFD06", &msg));
@@ -45,8 +46,8 @@ int main(void)
     CHECK(!*msg.carrier_at && !strcmp(msg.text, "hello")); // February 30, body still usable.
     CHECK(!gw_decode("FFFFFFFF", &msg));
     gw_status_t report;
-    CHECK(gw_status_decode("00062A0B912120550521F3621103120000006211031200000000", &report));
-    CHECK(report.mr == 42 && report.status == 0 && *report.delivered_at);
+    CHECK(gw_status_decode("00062A0B912120550521F3621103120000006211401200000000", &report));
+    CHECK(report.mr == 42 && report.status == 0 && !strcmp(report.delivered_at, "2026-11-04T21:00:00Z"));
     CHECK(gw_status_decode("00062A0B912120550521F3621103120000006211031200000001", &report));
     CHECK(report.status == 1);
     CHECK(!gw_status_decode("FFFFFFFF", &report));

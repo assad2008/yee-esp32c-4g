@@ -153,7 +153,7 @@
   }
   const word = (s) => words[s] || s || "—";
   const deliveryText = (s) =>
-    ({ delivered: "已送达", partial: "部分送达", failed: "送达失败", delivery_failed: "送达失败", unconfirmed: "未确认" })[s] ||
+    ({ delivered: "已送达", partial: "部分送达", failed: "送达失败", delivery_failed: "送达失败", unconfirmed: "等待运营商回执" })[s] ||
     s ||
     "未确认";
   const tag = (s, cls = "") =>
@@ -410,6 +410,7 @@
        )
      : kv("提交进度", `${r.parts_submitted}/${r.parts_total} 段`) +
        kv("送达状态", deliveryText(r.delivery_status)) +
+       (r.delivery_status === "unconfirmed" ? '<p class="hint">已提交运营商；状态报告由运营商经模组返回，可能延迟或缺失。</p>' : "") +
        kv("来源", r.owner) +
        kv("任务编号", r.id) +
        (r.parts || [])
@@ -580,7 +581,7 @@
       )}
       ${section(
         "配置备份",
-        `<p class="muted">备份包含 Wi-Fi 密码、云同步令牌、限额、联系人和模板，请妥善保管文件。</p><p class="hint"><a href="/api/v1/backup">下载配置备份</a></p><label class="field">选择备份文件<input type="file" id="backup-file" accept="application/json,.json"></label>${button("restore-backup", "恢复配置")}`,
+        `<p class="muted">备份包含 Wi-Fi 密码、云同步令牌、业务 API Key、限额、联系人和模板，请妥善保管文件。</p><p class="hint"><a href="/api/v1/backup">下载配置备份</a></p><label class="field">选择备份文件<input type="file" id="backup-file" accept="application/json,.json"></label>${button("restore-backup", "恢复配置")}`,
       )}
       ${section(
         "前端资源地址",
@@ -588,7 +589,7 @@
       )}
       ${section(
         "显示时区",
-        `<form id="timezone"><label class="field">UTC 偏移（分钟）<input type="number" name="utc_offset" min="-720" max="840" step="15" value="${Number(s.utc_offset ?? 480)}" required></label>${submit("保存时区")}</form>`,
+        `<form id="timezone"><label class="field">UTC 偏移（小时）<input type="number" name="utc_hours" min="-12" max="14" step="0.25" value="${Number(s.utc_offset ?? 480) / 60}" required></label><p class="hint">向东为正，例如中国为 +8；支持 15 分钟粒度。</p>${submit("保存时区")}</form>`,
       )}
       </div>`
     );
@@ -775,7 +776,7 @@
           kv("注册状态", cellStates[s.cell_reg] ?? (s.cell_registered ? "已注册" : "—")) +
           kv("数据附着", s.cell_attached === 1 ? "已附着" : s.cell_attached === 0 ? "未附着" : "—") +
           kv("蜂窝信号", dbm === null ? "未知" : `CSQ ${s.signal} · ${dbm} dBm`) +
-          (s.signal_history?.length ? kv("近期信号", s.signal_history.map((v) => `CSQ ${v}`).join(" → ")) : "") +
+          (s.signal_history?.length ? kv("近期信号", s.signal_history.slice(-6).map((v) => `CSQ ${v}`).join(" → ")) : "") +
           kv("收件通道", s.rx_description || (s.sms_rx_ready ? "就绪" : "待就绪")) +
           (["stored", "direct"].includes(s.rx_mode) ? kv("接收方式", word(s.rx_mode)) : "") +
           (s.rx_blocked_slots ? kv("模组待补读", s.rx_blocked_slots + " 个已记录槽位 · " + s.rx_slot_description) : "") +
@@ -1071,13 +1072,16 @@
           login();
           flash("密码已修改，请重新登录。");
           break;
-        case "timezone":
-          await api("admin/settings", "PATCH", {
-            utc_offset: Number(d.utc_offset),
-          });
-          app.settings.utc_offset = Number(d.utc_offset);
+        case "timezone": {
+          const hours = Number(d.utc_hours),
+            offset = Math.round(hours * 60);
+          if (!Number.isFinite(hours) || offset < -720 || offset > 840 || offset % 15)
+            throw Error("请输入 -12 到 +14 之间、以 15 分钟为步进的小时数。");
+          await api("admin/settings", "PATCH", { utc_offset: offset });
+          app.settings.utc_offset = offset;
           flash("显示时区已保存。");
           break;
+        }
         case "limits":
           await api("admin/settings", "PATCH", {
             minute: Number(d.minute),

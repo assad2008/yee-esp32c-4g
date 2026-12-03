@@ -405,7 +405,7 @@ paths:
         '404': {description: 不存在}
   /api/v1/backup:
     get:
-      summary: 下载包含 Wi-Fi、云同步、限额、联系人和模板的配置备份
+      summary: 下载包含 Wi-Fi、云同步、业务 API Key、限额、联系人和模板的配置备份
       security:
       - adminSession: []
       responses:

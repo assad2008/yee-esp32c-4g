@@ -2,8 +2,8 @@ export default {
   "version": "0.1.0",
   "api": "v1",
   "js": {
-    "path": "releases/0.1.0/app.8e0ef22ae390b515.js",
-    "integrity": "sha384-jg7yKuOQtRUx6rqqIc5GTIeqsilyXYOG6f2Lvixwkgg/4Li/vHa+x1TY2MiHj63D"
+    "path": "releases/0.1.0/app.efdd798818c32fc0.js",
+    "integrity": "sha384-7915iBjDL8CGIAKOnAe0QEtfga9evaXGwFVTFBH92ZNuoF90pDjbzNO8bisB3AI4"
   },
   "css": {
     "path": "releases/0.1.0/app.7fc1c3643a288b74.css",

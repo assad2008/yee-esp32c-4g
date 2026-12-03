@@ -444,6 +444,9 @@ static cJSON *backup_export(void)
     cJSON *library = library_page();
     if (library)
         cJSON_AddItemToObject(out, "library", library);
+    cJSON *api_keys = auth_keys_backup();
+    if (api_keys)
+        cJSON_AddItemToObject(out, "api_keys", api_keys);
     return out;
 }
 static int backup_import(const cJSON *in)
@@ -539,6 +542,9 @@ static int backup_import(const cJSON *in)
         if (status)
             return status;
     }
+    const cJSON *api_keys = cJSON_GetObjectItemCaseSensitive(in, "api_keys");
+    if (api_keys && !auth_keys_restore(api_keys))
+        return 422;
     return 200;
 }
 static int network_probe(const cJSON *in, cJSON **out)

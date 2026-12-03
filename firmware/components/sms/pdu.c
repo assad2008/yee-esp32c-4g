@@ -121,7 +121,7 @@ const char *gw_encode(const char *phone, const char *text, uint8_t ref, gw_pdus_
     for (unsigned part = 0; part < out->count; part++) {
         uint8_t buf[180] = {0};
         unsigned n = 1;
-        buf[n++] = multipart ? 0x41 : 1;
+        buf[n++] = multipart ? 0x61 : 0x21;
         buf[n++] = 0;
         unsigned digits = strlen(addr + 1);
         buf[n++] = digits;
@@ -341,7 +341,7 @@ bool gw_status_decode(const char *hex, gw_status_t *o)
     i += addr;
     memset(o, 0, sizeof(*o));
     o->mr = (int)mr;
-    decode_timestamp(buf + i, o->delivered_at);
+    decode_timestamp(buf + i + 7, o->delivered_at);
     i += 7 + 7;
     o->status = buf[i];
     return true;

@@ -254,7 +254,7 @@ static void settings(httpd_req_t *r, const char *csrf)
 }
 static const char *status_text(const char *v)
 {
-    const char *labels[][2] = {{"submitted", "已提交运营商 · 送达未确认"},
+    const char *labels[][2] = {{"submitted", "已提交运营商 · 等待回执"},
                                {"queued", "排队中"},
                                {"sending", "正在发送"},
                                {"unknown", "结果待核实"},

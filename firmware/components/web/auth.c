@@ -179,17 +179,57 @@ static bool save_keys(cJSON *a)
     free(s);
     return ok;
 }
+static bool owner_ok(const char *name)
+{
+    return *name && strlen(name) <= 40 && strcmp(name, "admin") &&
+           strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") ==
+               strlen(name);
+}
 cJSON *auth_keys(void)
 {
     cJSON *a = keys(), *v = NULL;
     cJSON_ArrayForEach(v, a) cJSON_DeleteItemFromObject(v, "hash");
     return a;
 }
+cJSON *auth_keys_backup(void)
+{
+    return keys();
+}
+bool auth_keys_restore(const cJSON *in)
+{
+    int count = cJSON_GetArraySize(in);
+    if (!cJSON_IsArray(in) || count > 12)
+        return false;
+    cJSON *copy = cJSON_CreateArray();
+    if (!copy)
+        return false;
+    for (int i = 0; i < count; i++) {
+        const cJSON *v = cJSON_GetArrayItem(in, i);
+        const char *id = strval(v, "id"), *name = strval(v, "owner"), *hash = strval(v, "hash");
+        size_t id_len = strlen(id), hash_len = strlen(hash);
+        if (!cJSON_IsObject(v) || id_len != 16 || strspn(id, "0123456789abcdef") != id_len ||
+            !owner_ok(name) || hash_len != 64 ||
+            strspn(hash, "0123456789abcdef") != hash_len) {
+            cJSON_Delete(copy);
+            return false;
+        }
+        cJSON *item = cJSON_CreateObject();
+        if (!item) {
+            cJSON_Delete(copy);
+            return false;
+        }
+        setstr(item, "id", id);
+        setstr(item, "owner", name);
+        setstr(item, "hash", hash);
+        cJSON_AddItemToArray(copy, item);
+    }
+    bool ok = save_keys(copy);
+    cJSON_Delete(copy);
+    return ok;
+}
 cJSON *auth_issue(const char *name)
 {
-    if (!*name || strlen(name) > 40 || !strcmp(name, "admin") ||
-        strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") !=
-            strlen(name))
+    if (!owner_ok(name))
         return NULL;
     cJSON *a = keys();
     if (!a || cJSON_GetArraySize(a) >= 12) {
