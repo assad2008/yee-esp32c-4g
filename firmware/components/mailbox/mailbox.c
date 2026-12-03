@@ -273,10 +273,13 @@ int mailbox_enqueue(const char *owner, const char *key, const cJSON *body, cJSON
     cJSON_Delete(o);
     return ok ? 202 : 507;
 }
-cJSON *mailbox_page(int kind, unsigned cursor, int limit, const char *filter, bool unread)
+cJSON *mailbox_page(int kind, unsigned cursor, int offset, int limit, const char *filter, bool unread,
+                    bool with_total)
 {
     cJSON *o = cJSON_CreateObject(), *a = cJSON_AddArrayToObject(o, "items");
-    unsigned last = 0, upper = cursor ? cursor : UINT32_MAX;
+    unsigned upper = cursor ? cursor : UINT32_MAX, last = 0;
+    int matched = 0, added = 0;
+    bool more = false;
     while (1) {
         int next = -1;
         unsigned best = 0;
@@ -293,18 +296,30 @@ cJSON *mailbox_page(int kind, unsigned cursor, int limit, const char *filter, bo
                              age(r) < 0 || age(r) >= 300);
         bool show = visible && r && !flag(r, "deleted") && (!unread || !flag(r, "read")) &&
                     (!*filter || !strcmp(strval(r, kind == GW_IN ? "sender" : "status"), filter));
-        if (show && cJSON_GetArraySize(a) >= limit) {
-            cJSON_Delete(r);
-            setnum(o, "next_cursor", last);
-            return o;
-        }
         if (show) {
-            cJSON_AddItemToArray(a, mailbox_public(r, true, false));
-            last = best;
+            if (matched++ < offset) {
+                cJSON_Delete(r);
+                continue;
+            }
+            if (added < limit) {
+                cJSON_AddItemToArray(a, mailbox_public(r, true, false));
+                last = best;
+                added++;
+            } else if (!with_total) {
+                cJSON_Delete(r);
+                setnum(o, "next_cursor", last);
+                return o;
+            } else
+                more = true;
         }
         cJSON_Delete(r);
     }
-    cJSON_AddNullToObject(o, "next_cursor");
+    if (with_total)
+        setnum(o, "total", matched);
+    if (more)
+        setnum(o, "next_cursor", last);
+    else
+        cJSON_AddNullToObject(o, "next_cursor");
     return o;
 }
 // A stored PDU remains protected from cache eviction until its modem slot

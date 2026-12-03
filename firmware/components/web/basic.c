@@ -324,7 +324,7 @@ static void messages(httpd_req_t *r, const char *box, const char *csrf)
             cJSON_Delete(raw);
         }
     } else
-        o = mailbox_page(inbox ? GW_IN : GW_OUT, strtoul(cursor, NULL, 10), 20, "", false);
+        o = mailbox_page(inbox ? GW_IN : GW_OUT, strtoul(cursor, NULL, 10), 0, 20, "", false, false);
     records_unlock();
     if (*id && o) {
         escaped(r, strval(o, inbox ? "sender" : "to"));

@@ -143,6 +143,7 @@ export async function history(request, env, readJson) {
     "message_id AS id,sender,read_state AS read,state_version,received_at,time_source,carrier_at,assembly_state,parts_total,parts_received";
   if (path === "/api/v1/inbox" && method === "GET") {
     const limit = Number(url.searchParams.get("limit") || 20),
+      offset = Number(url.searchParams.get("offset") || 0),
       cursor = Number(
         url.searchParams.get("cursor") || Number.MAX_SAFE_INTEGER,
       );
@@ -150,26 +151,42 @@ export async function history(request, env, readJson) {
       !Number.isInteger(limit) ||
       limit < 1 ||
       limit > 50 ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
       !Number.isSafeInteger(cursor) ||
       cursor < 1
     )
       throw new ApiError(422, "INVALID_PAGE");
     const unread = url.searchParams.get("unread") === "true",
-      from = url.searchParams.get("from") || "";
-    const { results } = await db
-      .prepare(
-        "SELECT archive_seq," +
-          fields +
-          ",substr(body,1,80) AS excerpt FROM inbox_messages WHERE device_id=?1 AND deleted_at IS NULL AND archive_seq<?2 AND (?3=0 OR read_state=0) AND (?4='' OR sender=?4) ORDER BY archive_seq DESC LIMIT ?5",
-      )
-      .bind(device, cursor, +unread, from, limit + 1)
-      .all();
-    const more = results.length > limit,
-      items = results.slice(0, limit);
-    return Response.json(
-      { items, next_cursor: more ? items.at(-1).archive_seq : null },
-      { headers },
-    );
+      from = url.searchParams.get("from") || "",
+      withTotal = url.searchParams.has("offset");
+    const where =
+      "device_id=?1 AND deleted_at IS NULL AND archive_seq<?2 AND (?3=0 OR read_state=0) AND (?4='' OR sender=?4)";
+    const statements = [
+      db
+        .prepare(
+          "SELECT archive_seq," +
+            fields +
+            ",substr(body,1,80) AS excerpt FROM inbox_messages WHERE " +
+            where +
+            " ORDER BY archive_seq DESC LIMIT ?5 OFFSET ?6",
+        )
+        .bind(device, cursor, +unread, from, limit + 1, offset),
+    ];
+    if (withTotal)
+      statements.push(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS total FROM inbox_messages WHERE device_id=?1 AND deleted_at IS NULL AND (?2=0 OR read_state=0) AND (?3='' OR sender=?3)",
+          )
+          .bind(device, +unread, from),
+      );
+    const [page, counted] = await db.batch(statements);
+    const more = page.results.length > limit,
+      items = page.results.slice(0, limit),
+      payload = { items, next_cursor: more ? items.at(-1).archive_seq : null };
+    if (withTotal) payload.total = counted.results[0]?.total || 0;
+    return Response.json(payload, { headers });
   }
   const id = path.startsWith("/api/v1/inbox/") ? path.slice(14) : "";
   if (!validId(id)) throw new ApiError(404, "NOT_FOUND");

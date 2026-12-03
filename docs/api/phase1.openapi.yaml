@@ -101,7 +101,7 @@ paths:
       - adminSession: []
       responses:
         '200':
-          description: 操作成功
+          description: 操作成功；传入 offset 时额外返回 total
         '403':
           description: 凭据或权限不符
       parameters:
@@ -113,6 +113,11 @@ paths:
         name: limit
         schema:
           type: integer
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
       - in: query
         name: status
         schema:
@@ -615,7 +620,7 @@ paths:
       - adminSession: []
       responses:
         '200':
-          description: 操作成功
+          description: 操作成功；传入 offset 时额外返回 total
         '403':
           description: 凭据或权限不符
       parameters:
@@ -627,6 +632,11 @@ paths:
         name: limit
         schema:
           type: integer
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
       - in: query
         name: unread
         schema:

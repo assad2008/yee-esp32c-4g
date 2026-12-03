@@ -112,13 +112,18 @@ test("Access identity, device isolation, pagination and history mutations", asyn
     assert.match(await (await get(path)).text(), /data-mode=history/);
   }
   assert.equal((await get("/inbox/unknown")).status, 404);
-  const first = await (await get("/api/v1/inbox?limit=1")).json();
+  const first = await (await get("/api/v1/inbox?limit=1&offset=0")).json();
+  assert.equal(first.total, 2);
   const second = await (
     await get("/api/v1/inbox?limit=1&cursor=" + first.next_cursor)
   ).json();
   assert.equal(first.items[0].id, "a".repeat(32));
   assert.equal(second.items[0].id, id);
   assert.equal(second.next_cursor, null);
+  assert.equal(second.total, undefined);
+  const offset = await (await get("/api/v1/inbox?limit=1&offset=1")).json();
+  assert.equal(offset.items[0].id, id);
+  assert.equal(offset.total, 2);
   assert.equal((await get("/api/v1/inbox/" + other)).status, 404);
   assert.equal(
     (

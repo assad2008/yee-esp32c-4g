@@ -6,7 +6,7 @@ const source = await readFile(
   new URL("../../webui/src/app.js", import.meta.url),
   "utf8",
 );
-function mount({ mode = "", authenticated = true, claimed = true, path = "/" } = {}) {
+function mount({ mode = "", authenticated = true, claimed = true, path = "/", messages = 1 } = {}) {
   const callbacks = {},
     reads = [],
     settings = {
@@ -87,6 +87,19 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     parts_total: 1,
     parts_received: 1,
   };
+  const items = messages > 1
+    ? Array.from({ length: messages }, (_, i) => ({
+        id: (i + 1).toString(16).padStart(32, "0"),
+        sender: "+8613800000000",
+        to: "+8613900000000",
+        text: "第" + String(i).padStart(2, "0") + "条分页",
+        excerpt: "第" + String(i).padStart(2, "0") + "条分页",
+        status: "submitted",
+        parts_total: 1,
+        parts_received: 1,
+        read: i % 2 === 1,
+      }))
+    : [item];
   const address = (path) => new URL(path, "http://gateway.test");
   const location = address(path),
     entries = [],
@@ -218,8 +231,16 @@ function mount({ mode = "", authenticated = true, claimed = true, path = "/" } =
     else if (p.includes("diagnostics/audit"))
       v = logs;
     else if (p.includes("/inbox/")) v = item;
-    else if (p.includes("inbox?") || p.includes("outbox?"))
-      v = { items: [item], next_cursor: null };
+    else if (p.includes("inbox?") || p.includes("outbox?")) {
+      const url = address(p),
+        limit = Number(url.searchParams.get("limit") || 20),
+        offset = Number(url.searchParams.get("offset") || 0);
+      v = {
+        items: items.slice(offset, offset + limit),
+        total: items.length,
+        next_cursor: null,
+      };
+    }
     else throw Error("unexpected " + p);
     return Response.json(v);
   };
@@ -479,6 +500,30 @@ test("operation logs paginate ten entries per page", async () => {
   assert.match(ui.root.innerHTML, /第 3 \/ 3 页/);
   assert.match(ui.root.innerHTML, /操作 22/);
   assert.match(ui.root.innerHTML, /data-log-page="3" disabled>下一页/);
+});
+test("inbox and outbox paginate ten messages per page", async () => {
+  const ui = mount({ path: "/inbox", messages: 23 });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ui.root.innerHTML, /第 1 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /第00条分页/);
+  assert.match(ui.root.innerHTML, /第09条分页/);
+  assert.doesNotMatch(ui.root.innerHTML, /第10条分页/);
+  assert.ok(ui.reads.some((p) => p.includes("limit=10") && p.includes("offset=0")));
+  await ui.clickButton({ mailboxPage: "1" });
+  assert.match(ui.root.innerHTML, /第 2 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /第10条分页/);
+  assert.doesNotMatch(ui.root.innerHTML, /第00条分页/);
+  assert.match(ui.root.innerHTML, /aria-current="page">2/);
+  await ui.clickButton({ mailboxPage: "2" });
+  assert.match(ui.root.innerHTML, /第 3 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /第22条分页/);
+  assert.match(ui.root.innerHTML, /data-mailbox-page="3" disabled>下一页/);
+  await ui.go("outbox");
+  assert.match(ui.root.innerHTML, /第 1 \/ 3 页/);
+  assert.match(ui.root.innerHTML, /第00条分页/);
+  assert.doesNotMatch(ui.root.innerHTML, /第10条分页/);
+  await ui.clickButton({ mailboxPage: "1" });
+  assert.match(ui.root.innerHTML, /第10条分页/);
 });
 test("cloud history works without a board, and presents no send controls", async () => {
   const ui = mount({ mode: "history" });

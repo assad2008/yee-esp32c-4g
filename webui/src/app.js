@@ -12,7 +12,8 @@
     filter: "",
     items: [],
     mailbox: "",
-    cursor: null,
+    mailboxPage: 0,
+    mailboxTotal: 0,
     draft: { to: "", text: "", key: "" },
     library: { contacts: [], templates: [] },
     libraryEdit: null,
@@ -23,6 +24,7 @@
     logPage: 0,
     timer: 0,
   };
+  const MAILBOX_PAGE_SIZE = 10;
   const paths = {
     home: "M3 10l9-7 9 7 M5 9v11h5v-6h4v6h5V9",
     inbox: "M3 13l3-8h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
@@ -361,20 +363,30 @@
       ) +
       `<div class="mailbox ${selected ? "has-detail" : ""}"><section class="panel mailbox-list">
         <div class="split filters">${options}${button("refresh", icon("refresh") + " 刷新", "ghost")}</div>
-        ${rows(app.items, box, !selected, selected?.id)}${app.cursor ? button("more", "加载更多", "more") : ""}
+        ${rows(app.items, box, !selected, selected?.id)}${pager(app.mailboxTotal, app.mailboxPage, MAILBOX_PAGE_SIZE, "mailboxPage", labels[box] + "分页")}
       </section>${selected ? `<section class="mailbox-detail" aria-label="短信详情">${detail(box, selected)}</section>` : ""}</div>`
     );
   }
-  async function loadPage(box, more = false) {
-    const query = new URLSearchParams({ limit: "20" });
-    if (more && app.cursor) query.set("cursor", app.cursor);
+  async function loadPage(box, page = 0) {
+    const current = Math.max(Number(page) || 0, 0),
+      query = new URLSearchParams({
+        limit: String(MAILBOX_PAGE_SIZE),
+        offset: String(current * MAILBOX_PAGE_SIZE),
+      });
     if (box === "inbox" && app.unread) query.set("unread", "true");
     if (box === "outbox" && app.filter) query.set("status", app.filter);
     const generation = app.ticket;
     const result = await api(box + "?" + query);
     if (generation !== app.ticket) return false;
-    app.items = more ? [...app.items, ...result.items] : result.items;
-    app.cursor = result.next_cursor;
+    const items = result.items || [],
+      total = Number(result.total);
+    app.mailboxTotal = Number.isFinite(total) && total >= 0
+      ? total
+      : current * MAILBOX_PAGE_SIZE + items.length;
+    const pages = Math.max(1, Math.ceil(app.mailboxTotal / MAILBOX_PAGE_SIZE));
+    if (current >= pages && current > 0) return loadPage(box, pages - 1);
+    app.items = items;
+    app.mailboxPage = current;
     app.mailbox = box;
     return true;
   }
@@ -660,6 +672,34 @@
       <span class="log-meta">${l.result ? "HTTP " + esc(l.result) + " · " : ""}${esc(l.request_id || "—")} · ${esc(date(l.created))}</span>
     </div>`).join("")}</div>`;
   }
+  function pageNumbers(page, pages) {
+    if (pages <= 7)
+      return Array.from({ length: pages }, (_, i) => i);
+    const wanted = [0, 1, page - 1, page, page + 1, pages - 2, pages - 1]
+      .filter((i) => i >= 0 && i < pages);
+    const sorted = [...new Set(wanted)].sort((a, b) => a - b);
+    return sorted.flatMap((i, n) =>
+      n && i - sorted[n - 1] > 1 ? [null, i] : [i],
+    );
+  }
+  function pager(total, page, size, attr, label) {
+    const pages = Math.max(1, Math.ceil(Number(total || 0) / size));
+    const current = Math.min(Math.max(Number(page) || 0, 0), pages - 1);
+    const key = attr.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+    const navButton = (target, text, disabled) =>
+      `<button type="button" data-${key}="${target}" ${disabled ? "disabled" : ""}>${text}</button>`;
+    return `<nav class="pager" aria-label="${esc(label)}"><span class="pager-info">共 ${num(total, " 条")} · 第 ${current + 1} / ${pages} 页</span>${
+      pages > 1
+        ? `<div class="pager-buttons">${navButton(current - 1, "上一页", current === 0)}${pageNumbers(current, pages)
+            .map((i) =>
+              i === null
+                ? '<span class="pager-gap" aria-hidden="true">…</span>'
+                : `<button type="button" data-${key}="${i}"${i === current ? ' aria-current="page"' : ""}>${i + 1}</button>`,
+            )
+            .join("")}${navButton(current + 1, "下一页", current === pages - 1)}</div>`
+        : ""
+    }</nav>`;
+  }
   const LOG_PAGE_SIZE = 10;
   function logsPage(logs) {
     app.logs = [...logs].sort((a, b) => (b.created || 0) - (a.created || 0));
@@ -669,22 +709,13 @@
       visible = app.logs.slice(
         page * LOG_PAGE_SIZE,
         (page + 1) * LOG_PAGE_SIZE,
-      ),
-      pager = `<nav class="pager" aria-label="操作日志分页"><span class="pager-info">共 ${num(app.logs.length, " 条")} · 第 ${page + 1} / ${pages} 页</span>${
-        pages > 1
-          ? `<div class="pager-buttons"><button type="button" data-log-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>${Array.from(
-              { length: pages },
-              (_, i) =>
-                `<button type="button" data-log-page="${i}"${i === page ? ' aria-current="page"' : ""}>${i + 1}</button>`,
-            ).join("")}<button type="button" data-log-page="${page + 1}" ${page === pages - 1 ? "disabled" : ""}>下一页</button></div>`
-          : ""
-      }</nav>`;
+      );
     return (
       title(
         "操作日志",
         "查看管理员与业务 API 的近期操作记录。",
         button("refresh", icon("refresh") + " 刷新"),
-      ) + section("近期操作", logList(visible, "暂无操作记录") + pager)
+      ) + section("近期操作", logList(visible, "暂无操作记录") + pager(app.logs.length, page, LOG_PAGE_SIZE, "logPage", "操作日志分页"))
     );
   }
   function probeResult(r) {
@@ -816,7 +847,8 @@
       if (page === "home")
         body = overview(app.status, await api("inbox?limit=4"));
       else if (page === "inbox" || page === "outbox") {
-        if ((!id || app.mailbox !== page) && !(await loadPage(page))) return;
+        const preferred = app.mailbox === page ? app.mailboxPage : 0;
+        if ((!id || app.mailbox !== page) && !(await loadPage(page, preferred))) return;
         const selected = id ? await api(page + "/" + encodeURIComponent(id)) : null;
         if (version !== app.ticket) return;
         if (selected) app.items = app.items.map((item) => item.id === selected.id
@@ -1162,21 +1194,29 @@
         }
         return;
       }
+      if (b.dataset.mailboxPage !== undefined) {
+        if (!["inbox", "outbox"].includes(app.page)) return;
+        const next = Number(b.dataset.mailboxPage),
+          pages = Math.max(1, Math.ceil(app.mailboxTotal / MAILBOX_PAGE_SIZE));
+        if (!Number.isInteger(next) || next < 0 || next >= pages || next === app.mailboxPage)
+          return;
+        if (await loadPage(app.page, next)) {
+          const selected = readRoute(location.pathname)?.id ? app.detail : null;
+          shell(app.page, listPage(app.page, selected));
+          window.scrollTo(0, 0);
+        }
+        return;
+      }
       if (!a) return;
       b.disabled = true;
       if (a === "compose") navigate("/compose");
       else if (a === "refresh") {
-        app.mailbox = "";
+        if (!["inbox", "outbox"].includes(app.page)) app.mailbox = "";
         if (app.page === "diagnostics") {
           await api("diagnostics/refresh", "POST", {});
           flash("已请求模组刷新。");
         }
         await render();
-      } else if (a === "more") {
-        if (await loadPage(app.page, true)) {
-          const selected = readRoute(location.pathname)?.id ? app.detail : null;
-          shell(app.page, listPage(app.page, selected));
-        }
       } else if (a === "cancel-schedule-edit") {
         app.scheduleEdit = null;
         await render();

@@ -812,17 +812,20 @@ static int route(httpd_req_t *r, bool ap, const char *p, int method, cJSON *in, 
     }
     if (get && (!strcmp(p, "/outbox") || !strcmp(p, "/inbox"))) {
         bool inbox = p[1] == 'i';
-        char cursor[16], limit[8], filter[96], unread[8];
+        char cursor[16], limit[8], offset[16], filter[96], unread[8];
         query(r, "cursor", cursor, sizeof(cursor));
         query(r, "limit", limit, sizeof(limit));
+        query(r, "offset", offset, sizeof(offset));
         query(r, inbox ? "from" : "status", filter, sizeof(filter));
         query(r, "unread", unread, sizeof(unread));
         int count = *limit ? atoi(limit) : 20;
-        if (count < 1 || count > 50)
+        int skip = *offset ? atoi(offset) : 0;
+        bool with_total = *offset != 0;
+        if (count < 1 || count > 50 || skip < 0)
             return 422;
         records_lock();
-        *out = mailbox_page(inbox ? GW_IN : GW_OUT, strtoul(cursor, NULL, 10), count, filter,
-                            !strcmp(unread, "true"));
+        *out = mailbox_page(inbox ? GW_IN : GW_OUT, strtoul(cursor, NULL, 10), skip, count, filter,
+                            !strcmp(unread, "true"), with_total);
         records_unlock();
         return 200;
     }

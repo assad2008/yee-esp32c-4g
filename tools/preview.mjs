@@ -365,18 +365,21 @@ export function previewServer() {
       const [box, id] = path.split("/");
       if (!["inbox", "outbox"].includes(box)) return json({}, 404);
       const rows = box === "inbox" ? inbox : jobs;
-      if (!id)
+      if (!id) {
+        const filtered = rows.filter(
+          (r) =>
+            (url.searchParams.get("unread") !== "true" || !r.read) &&
+            (!url.searchParams.get("status") ||
+              url.searchParams.get("status") === r.status),
+        );
+        const limit = Number(url.searchParams.get("limit") || 20),
+          offset = Number(url.searchParams.get("offset") || 0);
         return json({
-          items: rows
-            .filter(
-              (r) =>
-                (url.searchParams.get("unread") !== "true" || !r.read) &&
-                (!url.searchParams.get("status") ||
-                  url.searchParams.get("status") === r.status),
-            )
-            .slice(0, Number(url.searchParams.get("limit") || 20)),
+          items: filtered.slice(offset, offset + limit),
           next_cursor: null,
+          total: filtered.length,
         });
+      }
       const i = rows.findIndex((r) => r.id === id);
       if (i < 0) return json({}, 404);
       if (m === "DELETE") {

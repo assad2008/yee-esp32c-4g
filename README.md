@@ -4,7 +4,7 @@
 
 配置 Cloudflare Worker 和 D1 后，设备在网络恢复时补传待同步的来信。上报地址、设备 ID、令牌、历史页地址及穿透入口可在「系统设置」中维护，也可继续使用 USB 配网工具写入。管理员可在「系统设置 → 云同步策略」开启蜂窝同步，让设备在 Wi-Fi 未取得 IP 时使用 SIM 卡流量。
 
-管理员还可以创建一次性、每日或每周重复的定时短信，到点后自动加入发件队列，并保留执行记录；联系人和短信模板可在本机维护，配置支持备份与恢复。发件箱会按模组上报的送达回执更新分片状态，能否拿到回执取决于模组和运营商。设备信息页提供 DNS/TCP/TLS 网络探测、近期信号历史和 CPU 温度，操作日志支持分页查看。
+管理员还可以创建一次性、每日或每周重复的定时短信，到点后自动加入发件队列，并保留执行记录；联系人和短信模板可在本机维护，配置支持备份与恢复。发件箱会按模组上报的送达回执更新分片状态，能否拿到回执取决于模组和运营商。设备信息页提供 DNS/TCP/TLS 网络探测、近期信号历史和 CPU 温度，收件箱、发件箱与操作日志支持分页查看。
 
 ## 硬件
 
@@ -139,7 +139,7 @@ cmake --build tests/host/build --config Debug
 ctest --test-dir tests/host/build -C Debug --output-on-failure
 ```
 
-Node 用例覆盖真实 Worker 与 SQLite 迁移、身份与读状态、前端渲染与路由、定时短信、资料库、诊断、操作日志分页和静态资源摘要；`upgrade_test.py` 覆盖升级包的校验和、分区表比对与启动槽判断。有可用 Chromium 的环境可设置 `CHROME_BIN` 后运行 `node tests/host/ui-browser.mjs`，覆盖 1440、390 和 320 像素布局、来信回复、分段预览、发件详情及 Key 签发。主机 C 测试覆盖 PDU 向量、AT 分流、提交边界、日志 CRC 和云回执。
+Node 用例覆盖真实 Worker 与 SQLite 迁移、身份与读状态、前端渲染与路由、定时短信、资料库、诊断、收件箱/发件箱与操作日志分页和静态资源摘要；`upgrade_test.py` 覆盖升级包的校验和、分区表比对与启动槽判断。有可用 Chromium 的环境可设置 `CHROME_BIN` 后运行 `node tests/host/ui-browser.mjs`，覆盖 1440、390 和 320 像素布局、来信回复、分段预览、发件详情及 Key 签发。主机 C 测试覆盖 PDU 向量、AT 分流、提交边界、日志 CRC 和云回执。
 
 没有完整 ESP-IDF 构建环境时，可用 `python tools/check_sdk.py --sdk <SDK 目录> --gcc <RISC-V GCC 路径>` 对产品 C 翻译单元做目标检查。`--sdk` 指向包含 `dio_qspi/include/sdkconfig.h` 的 ESP-IDF 5.5.4 头文件目录（例如 Arduino ESP32-C3 板包内的 SDK），加 `--clang-tidy` 可只做静态检查、不启动 GCC。本机执行结果及实板待验项见[验证记录](docs/verification.md)。
 

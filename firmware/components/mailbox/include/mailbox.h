@@ -7,7 +7,8 @@ int mailbox_enqueue(const char *owner, const char *key, const cJSON *body, cJSON
 int mailbox_scheduled_receipt(const char *run_id, const cJSON *schedule, int64_t scheduled_at,
                               cJSON **reply);
 cJSON *mailbox_public(const cJSON *row, bool admin, bool detail);
-cJSON *mailbox_page(int kind, unsigned cursor, int limit, const char *filter, bool unread);
+cJSON *mailbox_page(int kind, unsigned cursor, int offset, int limit, const char *filter, bool unread,
+                    bool with_total);
 int mailbox_edit(const char *id, bool remove, bool read, bool confirmed);
 bool mailbox_receive(const char *hex, const char *source, const char **failure);
 cJSON *mailbox_next(void);
